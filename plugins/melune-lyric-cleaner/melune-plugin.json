@@ -1,0 +1,20 @@
+{
+  "protocol": "melune-ext/v1",
+  "id": "melune-lyric-cleaner",
+  "name": "歌词元数据净化器",
+  "version": "1.0.0",
+  "author": "Hayden Xue (@xhd2005)",
+  "license": "MIT",
+  "category": "lyrics",
+  "icon": "wand",
+  "description": "借鉴 EchoMusic 净化思路：自动剔除歌词首尾的作词、作曲、编曲、混音、出品与平台版权信息行，还歌词页面一片纯净。",
+  "entry": "index.js",
+  "sha256": "3396549934ab8d0df4cb72867565dd59e1e79f8bc80851a9bbe2e0ac3fb6d903",
+  "minAppVersion": "2.5.0",
+  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-lyric-cleaner",
+  "permissions": [
+    "storage",
+    "lyric.filter",
+    "ui.panel"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "protocol": "melune-ext/v1",
+  "id": "melune-team-vip",
+  "name": "组队活动助手",
+  "version": "1.0.0",
+  "author": "Hayden Xue (@xhd2005) · adapted from oneday5799/auto-team-vip (MIT)",
+  "license": "MIT",
+  "category": "account",
+  "icon": "users-group",
+  "description": "纯端侧直连查询当期组队活动、一键创建队伍复制邀请码、输入队伍码手动入队；可选填入自建/社区 v2 共享池地址开启自动匹配。",
+  "entry": "index.js",
+  "sha256": "0802f7f139921fc55051e659b91646752fbb0616dccf23dc950a814acfc9f377",
+  "minAppVersion": "2.5.0",
+  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-team-vip",
+  "permissions": [
+    "kugou.api",
+    "kugou.auth",
+    "network",
+    "storage",
+    "ui.panel"
+  ]
+}

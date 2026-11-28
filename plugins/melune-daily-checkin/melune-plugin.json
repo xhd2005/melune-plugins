@@ -1,0 +1,22 @@
+{
+  "protocol": "melune-ext/v1",
+  "id": "melune-daily-checkin",
+  "name": "每日任务签到助手",
+  "version": "1.0.0",
+  "author": "Hayden Xue (@xhd2005)",
+  "license": "MIT",
+  "category": "account",
+  "icon": "calendar-check",
+  "description": "按需执行酷狗概念版每日任务签到、多账号批量轮签与月度打卡日历统计（默认不自动执行）。",
+  "entry": "index.js",
+  "sha256": "ce7b1749c3b044120b0367701b1989963be0f3559f0198a84c3967cd1493726e",
+  "minAppVersion": "2.5.0",
+  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-daily-checkin",
+  "permissions": [
+    "kugou.api",
+    "kugou.auth",
+    "storage",
+    "ui.panel",
+    "lifecycle.launch"
+  ]
+}

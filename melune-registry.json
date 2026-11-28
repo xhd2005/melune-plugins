@@ -1,0 +1,101 @@
+{
+  "protocol": "melune-registry/v1",
+  "id": "xhd2005-melune-plugins",
+  "name": "弥音 · MELUNE 官方社区扩展源",
+  "maintainer": "Hayden Xue (@xhd2005)",
+  "description": "面向 MELUNE v2.5.0+（melune-ext/v1）的独立开源扩展仓库，全部插件均附带强制 SHA-256 校验。",
+  "homepage": "https://github.com/xhd2005/melune-plugins",
+  "updatedAt": "2026-11-28",
+  "plugins": [
+    {
+      "protocol": "melune-ext/v1",
+      "id": "melune-daily-checkin",
+      "name": "每日任务签到助手",
+      "version": "1.0.0",
+      "author": "Hayden Xue (@xhd2005)",
+      "license": "MIT",
+      "category": "account",
+      "icon": "calendar-check",
+      "description": "按需执行酷狗概念版每日任务签到、多账号批量轮签与月度打卡日历统计（默认不自动执行）。",
+      "entry": "index.js",
+      "sha256": "ce7b1749c3b044120b0367701b1989963be0f3559f0198a84c3967cd1493726e",
+      "minAppVersion": "2.5.0",
+      "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-daily-checkin",
+      "permissions": [
+        "kugou.api",
+        "kugou.auth",
+        "storage",
+        "ui.panel",
+        "lifecycle.launch"
+      ],
+      "downloadUrl": "https://raw.githubusercontent.com/xhd2005/melune-plugins/main/plugins/melune-daily-checkin/index.js"
+    },
+    {
+      "protocol": "melune-ext/v1",
+      "id": "melune-lyric-cleaner",
+      "name": "歌词元数据净化器",
+      "version": "1.0.0",
+      "author": "Hayden Xue (@xhd2005)",
+      "license": "MIT",
+      "category": "lyrics",
+      "icon": "wand",
+      "description": "借鉴 EchoMusic 净化思路：自动剔除歌词首尾的作词、作曲、编曲、混音、出品与平台版权信息行，还歌词页面一片纯净。",
+      "entry": "index.js",
+      "sha256": "3396549934ab8d0df4cb72867565dd59e1e79f8bc80851a9bbe2e0ac3fb6d903",
+      "minAppVersion": "2.5.0",
+      "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-lyric-cleaner",
+      "permissions": [
+        "storage",
+        "lyric.filter",
+        "ui.panel"
+      ],
+      "downloadUrl": "https://raw.githubusercontent.com/xhd2005/melune-plugins/main/plugins/melune-lyric-cleaner/index.js"
+    },
+    {
+      "protocol": "melune-ext/v1",
+      "id": "melune-smart-unblock",
+      "name": "多通道智能音源扩展",
+      "version": "1.0.0",
+      "author": "Hayden Xue (@xhd2005)",
+      "license": "MIT",
+      "category": "audio",
+      "icon": "sparkles",
+      "description": "提供酷我直连 320k、酷狗同曲异版、JOOX 与 B站音频四通道并行候选评分、可达性探测与单曲锁定音源。",
+      "entry": "index.js",
+      "sha256": "be1e8200bb5974921e76fecb711161291d2aebc8773d9f912fa53b1f8b5c22e7",
+      "minAppVersion": "2.5.0",
+      "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-smart-unblock",
+      "permissions": [
+        "network",
+        "kugou.api",
+        "storage",
+        "audio.resolver",
+        "ui.panel"
+      ],
+      "downloadUrl": "https://raw.githubusercontent.com/xhd2005/melune-plugins/main/plugins/melune-smart-unblock/index.js"
+    },
+    {
+      "protocol": "melune-ext/v1",
+      "id": "melune-team-vip",
+      "name": "组队活动助手",
+      "version": "1.0.0",
+      "author": "Hayden Xue (@xhd2005) · adapted from oneday5799/auto-team-vip (MIT)",
+      "license": "MIT",
+      "category": "account",
+      "icon": "users-group",
+      "description": "纯端侧直连查询当期组队活动、一键创建队伍复制邀请码、输入队伍码手动入队；可选填入自建/社区 v2 共享池地址开启自动匹配。",
+      "entry": "index.js",
+      "sha256": "0802f7f139921fc55051e659b91646752fbb0616dccf23dc950a814acfc9f377",
+      "minAppVersion": "2.5.0",
+      "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-team-vip",
+      "permissions": [
+        "kugou.api",
+        "kugou.auth",
+        "network",
+        "storage",
+        "ui.panel"
+      ],
+      "downloadUrl": "https://raw.githubusercontent.com/xhd2005/melune-plugins/main/plugins/melune-team-vip/index.js"
+    }
+  ]
+}

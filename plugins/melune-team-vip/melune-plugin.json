@@ -1,15 +1,15 @@
 {
   "protocol": "melune-ext/v1",
   "id": "melune-team-vip",
-  "name": "组队活动助手",
-  "version": "1.0.0",
+  "name": "自动组队领 VIP",
+  "version": "1.1.0",
   "author": "Hayden Xue (@xhd2005) · adapted from oneday5799/auto-team-vip (MIT)",
   "license": "MIT",
   "category": "account",
   "icon": "users-group",
-  "description": "纯端侧直连查询当期组队活动、一键创建队伍复制邀请码、输入队伍码手动入队；可选填入自建/社区 v2 共享池地址开启自动匹配。",
+  "description": "完整移植 ①→⑧ 自动组队状态机：两维度查看「我创建 / 我加入」队伍，开启自动开关并配置 v2 码池后支持自动建队、匹配入队（3 次重试）与定时保活。",
   "entry": "index.js",
-  "sha256": "0802f7f139921fc55051e659b91646752fbb0616dccf23dc950a814acfc9f377",
+  "sha256": "ff2b1249952ce157fc6d18cf678ae556db091275ecbfb41735a470488bdc3740",
   "minAppVersion": "2.5.0",
   "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-team-vip",
   "permissions": [
@@ -17,6 +17,7 @@
     "kugou.auth",
     "network",
     "storage",
-    "ui.panel"
+    "ui.panel",
+    "lifecycle.launch"
   ]
 }

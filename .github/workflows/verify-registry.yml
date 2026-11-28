@@ -13,5 +13,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Syntax-check all plugin bundles & worker
+        run: |
+          for f in plugins/*/index.js team-pool-worker/src/index.js; do
+            node --check "$f"
+          done
       - name: Verify plugin SHA-256 hashes & melune-registry.json
         run: node scripts/build-registry.mjs --check
+      - name: Purge jsDelivr CDN cache for instant independent plugin OTA updates
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          curl -fsSL "https://purge.jsdelivr.net/gh/xhd2005/melune-plugins@main/melune-registry.json" || true
+          for dir in plugins/*; do
+            id=$(basename "$dir")
+            curl -fsSL "https://purge.jsdelivr.net/gh/xhd2005/melune-plugins@main/plugins/${id}/index.js" || true
+          done

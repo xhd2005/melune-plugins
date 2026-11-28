@@ -1,0 +1,24 @@
+{
+  "protocol": "melune-ext/v1",
+  "id": "melune-sleep-timer",
+  "name": "助眠定时",
+  "version": "1.0.0",
+  "author": "Hayden Xue (@xhd2005)",
+  "license": "MIT",
+  "category": "utility",
+  "icon": "moon",
+  "featured": true,
+  "tagline": "倒计时或播完本曲自动暂停，伴你安心入眠",
+  "description": "一键设置 15/30/45/60 分钟或播完当前曲目后自动暂停播放，并在首页快捷胶囊实时显示剩余时长。",
+  "entry": "index.js",
+  "sha256": "8762f0b3600eba1d8bbf232780782185323fe013cad41573f0a323f7e9f56416",
+  "minAppVersion": "2.5.2",
+  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-sleep-timer",
+  "permissions": [
+    "storage",
+    "ui.panel"
+  ],
+  "hostPermissions": [
+    "player.control"
+  ]
+}

@@ -1,6 +1,6 @@
-// melune-daily-checkin v1.1.0 (melune-ext/v1)
-// Opt-in daily task check-in, full 4-step concept tasks, cloud monthly calendar sync,
-// multi-account batch run, and accurate KuGou error-code evaluation (try + catch safe).
+// melune-daily-checkin v1.2.0 (melune-ext/v1)
+// One-tap daily VIP claim, full 4-step concept tasks, full-month cloud calendar sync
+// (passes month=YYYY-MM + merges data.list & data.sign_list), and live status badge.
 
 module.exports = defineMelunePlugin({
   async setup(ctx) {
@@ -19,6 +19,7 @@ module.exports = defineMelunePlugin({
 
     const pad = (n) => String(n).padStart(2, '0');
     const formatDate = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const formatMonth = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
 
     function formatSecondsDate(sec) {
       const d = new Date(sec * 1000);
@@ -113,13 +114,10 @@ module.exports = defineMelunePlugin({
     let lastNoticeTone = 'info';
     let lastSyncedMap = {};
     let expiryCache = {};
+    let cloudCountMap = {};
 
-    function logInfo(msg) {
-      if (typeof ctx.log === 'function') ctx.log('info', msg);
-    }
-    function logWarn(msg) {
-      if (typeof ctx.log === 'function') ctx.log('warn', msg);
-    }
+    const logInfo = (msg) => typeof ctx.log === 'function' && ctx.log('info', msg);
+    const logWarn = (msg) => typeof ctx.log === 'function' && ctx.log('warn', msg);
 
     function ensureUserRecord(uid) {
       const key = String(uid);
@@ -128,7 +126,6 @@ module.exports = defineMelunePlugin({
       }
       if (!Array.isArray(history[key].claimed)) history[key].claimed = [];
       if (!Array.isArray(history[key].failed)) history[key].failed = [];
-      // Heal any dates that were marked both claimed and failed
       const claimedSet = new Set(history[key].claimed);
       history[key].failed = history[key].failed.filter((d) => !claimedSet.has(d));
       return history[key];
@@ -179,34 +176,97 @@ module.exports = defineMelunePlugin({
       }
       return {
         title: `${year}年${pad(month + 1)}月 · 本月已打卡 ${claimedInMonth}/${daysInMonth} 天`,
+        claimedInMonth,
         cells,
       };
     }
 
-    async function fetchCloudMonthDates(userid) {
-      try {
-        const res = await ctx.kugou.callRoute('/youth/month/vip/record', {}, { userid });
-        const body = extractBody(res) || {};
-        const data = body.data || body;
-        const list = (data && (data.list || data.records || data.record_list)) || [];
-        if (!Array.isArray(list)) return [];
-        const dates = [];
-        for (const item of list) {
+    function extractDatesFromRecordPayload(res) {
+      const body = extractBody(res) || {};
+      const data = body.data || body;
+      if (!data || typeof data !== 'object') return [];
+      const fallbackMonth = typeof data.month === 'string' && /^\d{4}-\d{2}$/.test(data.month)
+        ? data.month
+        : formatMonth();
+      const arrays = [
+        data.list,
+        data.sign_list,
+        data.records,
+        data.record_list,
+        data.day_list,
+        data.receive_days,
+        Array.isArray(data) ? data : null,
+      ].filter(Array.isArray);
+
+      const dates = new Set();
+      for (const arr of arrays) {
+        for (const item of arr) {
+          if (typeof item === 'string') {
+            if (/^\d{4}-\d{2}-\d{2}/.test(item)) dates.add(item.slice(0, 10));
+            else if (/^\d{8}$/.test(item)) dates.add(`${item.slice(0, 4)}-${item.slice(4, 6)}-${item.slice(6, 8)}`);
+            continue;
+          }
+          if (typeof item === 'number') {
+            if (item >= 1 && item <= 31) {
+              dates.add(`${fallbackMonth}-${pad(item)}`);
+            } else if (item > 1e9) {
+              const fmt = formatSecondsDate(item > 1e12 ? item / 1000 : item);
+              if (fmt) dates.add(fmt);
+            }
+            continue;
+          }
+          if (!item || typeof item !== 'object') continue;
+          // Respect explicit unreceived flags only when explicitly 0 and no vip_type
+          if (item.receive_vip === 0 && !item.vip_type && item.status === 0) continue;
           const raw =
-            typeof item === 'string' || typeof item === 'number'
-              ? item
-              : item && (item.day ?? item.receive_day ?? item.date ?? item.time ?? item.addtime);
-          if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
-            dates.push(raw.slice(0, 10));
-          } else if (typeof raw === 'number' && raw > 1e9) {
-            const fmt = formatSecondsDate(raw > 1e12 ? raw / 1000 : raw);
-            if (fmt) dates.push(fmt);
+            item.day ??
+            item.receive_day ??
+            item.date ??
+            item.sign_day ??
+            item.receive_time ??
+            item.time ??
+            item.addtime;
+          if (typeof raw === 'string') {
+            if (/^\d{4}-\d{2}-\d{2}/.test(raw)) dates.add(raw.slice(0, 10));
+            else if (/^\d{8}$/.test(raw)) dates.add(`${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`);
+            else if (/^\d{1,2}$/.test(raw)) dates.add(`${fallbackMonth}-${pad(Number(raw))}`);
+          } else if (typeof raw === 'number') {
+            if (raw >= 1 && raw <= 31) {
+              dates.add(`${fallbackMonth}-${pad(raw)}`);
+            } else if (raw > 1e9) {
+              const fmt = formatSecondsDate(raw > 1e12 ? raw / 1000 : raw);
+              if (fmt) dates.add(fmt);
+            }
           }
         }
-        return Array.from(new Set(dates));
-      } catch {
-        return [];
       }
+      return Array.from(dates);
+    }
+
+    async function fetchCloudMonthDates(userid) {
+      const month = formatMonth();
+      const found = new Set();
+      try {
+        // Pass explicit current month + latest_limit so KuGou never defaults to an older month!
+        const res = await ctx.kugou.callRoute(
+          '/youth/month/vip/record',
+          { month, latest_limit: 100 },
+          { userid },
+        );
+        for (const d of extractDatesFromRecordPayload(res)) found.add(d);
+      } catch {
+        // fallback below
+      }
+      // Also query unfiltered latest records if current month returned fewer than 2 entries
+      if (found.size < 2) {
+        try {
+          const res2 = await ctx.kugou.callRoute('/youth/month/vip/record', { latest_limit: 100 }, { userid });
+          for (const d of extractDatesFromRecordPayload(res2)) found.add(d);
+        } catch {
+          // non-fatal
+        }
+      }
+      return Array.from(found).sort();
     }
 
     async function fetchVipExpiry(userid) {
@@ -249,6 +309,10 @@ module.exports = defineMelunePlugin({
           fetchCloudMonthDates(userid),
           fetchVipExpiry(userid),
         ]);
+        const curMonthPrefix = formatMonth();
+        const inMonthCloud = cloudDates.filter((d) => d.startsWith(curMonthPrefix));
+        cloudCountMap[userid] = inMonthCloud.length;
+
         const rec = ensureUserRecord(userid);
         let changed = false;
         for (const d of cloudDates) {
@@ -265,16 +329,14 @@ module.exports = defineMelunePlugin({
             changed = true;
           }
         }
-        if (expiry) {
-          expiryCache[userid] = expiry;
-        }
+        if (expiry) expiryCache[userid] = expiry;
         if (changed) {
           rec.claimed.sort();
           await ctx.storage.set(HISTORY_KEY, history);
         }
-        logInfo(`已同步云端打卡记录（本月云端 ${cloudDates.length} 天）`);
+        logInfo(`已同步云端记录：本月 ${inMonthCloud.length} 天 / 累计拉取 ${cloudDates.length} 天`);
         if (!silent) {
-          ctx.ui.toast(`已同步云端记录（本月 ${cloudDates.length} 天）`);
+          ctx.ui.toast(`已同步云端打卡记录（本月 ${inMonthCloud.length} 天）`);
         }
       } finally {
         syncingCloud = false;
@@ -288,7 +350,6 @@ module.exports = defineMelunePlugin({
       let succeededChannel = '';
       let already = false;
 
-      // Channel 1: official start + end listen event
       try {
         await ctx.kugou
           .callRoute('/user/listen/report', { event: 'start', mixsongid: safeId, duration: 0 }, { userid })
@@ -317,15 +378,12 @@ module.exports = defineMelunePlugin({
         }
       }
 
-      // Channel 2: playhistory upload
       if (!succeededChannel) {
         try {
           const histRes = await ctx.kugou.callRoute('/playhistory/upload', { mxid: safeId }, { userid });
           const ev = evalResp(histRes, '播放历史上报未成功', '已通过播放历史上报完成');
-          if (ev.already) {
-            already = true;
-            succeededChannel = ev.detail || '今日听歌打卡已完成';
-          } else if (ev.ok) {
+          if (ev.ok) {
+            already = ev.already;
             succeededChannel = ev.detail;
           } else {
             lastDetail = ev.detail;
@@ -341,15 +399,12 @@ module.exports = defineMelunePlugin({
         }
       }
 
-      // Channel 3: listen grade duration report
       if (!succeededChannel) {
         try {
           const gradeRes = await ctx.kugou.callRoute('/user/grade/info', { d_sec: 0, diff_sec: 180 }, { userid });
           const ev = evalResp(gradeRes, '听歌时长上报未成功', '已通过听歌时长上报完成');
-          if (ev.already) {
-            already = true;
-            succeededChannel = ev.detail || '今日听歌打卡已完成';
-          } else if (ev.ok) {
+          if (ev.ok) {
+            already = ev.already;
             succeededChannel = ev.detail;
           } else {
             lastDetail = ev.detail;
@@ -365,20 +420,17 @@ module.exports = defineMelunePlugin({
         }
       }
 
-      // Channel 4: legacy youth listen song
       try {
         const legacyRes = await ctx.kugou.callRoute('/youth/listen/song', { mixsongid: safeId }, { userid });
         if (!succeededChannel) {
           const ev = evalResp(legacyRes, '听歌打卡未成功', '听歌打卡已完成');
-          if (ev.already) {
-            already = true;
-            succeededChannel = ev.detail || '今日听歌打卡已完成';
-          } else if (ev.ok) {
+          if (ev.ok) {
+            already = ev.already;
             succeededChannel = ev.detail;
           }
         }
       } catch {
-        // non-blocking legacy fallback
+        // non-blocking
       }
 
       if (succeededChannel) {
@@ -390,7 +442,7 @@ module.exports = defineMelunePlugin({
     async function runForUser(userid, silent = false) {
       const today = formatDate();
       const steps = [
-        { label: '基础畅听 VIP', status: 'running', detail: '正在领取…' },
+        { label: '基础畅听 VIP', status: 'running', detail: '领取中…' },
         { label: '特权升级同步', status: 'idle', detail: '' },
       ];
       if (config.enableConceptTasks) {
@@ -400,7 +452,6 @@ module.exports = defineMelunePlugin({
       lastSteps = steps;
       ctx.ui.refreshPanel();
 
-      // Step 1: Base VIP
       let s1;
       try {
         const r1 = await ctx.kugou.callRoute('/youth/day/vip', { receive_day: today }, { userid });
@@ -410,8 +461,7 @@ module.exports = defineMelunePlugin({
       }
       steps[0] = { label: '基础畅听 VIP', status: s1.status, detail: s1.detail };
 
-      // Step 2: Privilege upgrade
-      steps[1] = { label: '特权升级同步', status: 'running', detail: '检查升级中…' };
+      steps[1] = { label: '特权升级同步', status: 'running', detail: '升级中…' };
       ctx.ui.refreshPanel();
       let s2;
       try {
@@ -422,7 +472,6 @@ module.exports = defineMelunePlugin({
       }
       steps[1] = { label: '特权升级同步', status: s2.status, detail: s2.detail };
 
-      // Step 3 & 4: Optional concept tasks
       let s3 = { ok: false, already: false, status: 'skipped', detail: '已关闭' };
       let s4 = { ok: false, already: false, status: 'skipped', detail: '已关闭' };
       if (config.enableConceptTasks) {
@@ -468,9 +517,7 @@ module.exports = defineMelunePlugin({
         lastNotice = `签到未完成：${s1.detail || s2.detail}`;
         logWarn(lastNotice);
       }
-      if (!silent) {
-        ctx.ui.toast(lastNotice);
-      }
+      if (!silent) ctx.ui.toast(lastNotice);
       ctx.ui.refreshPanel();
       return ok;
     }
@@ -524,6 +571,18 @@ module.exports = defineMelunePlugin({
     });
 
     ctx.registerPanel({
+      getBadge() {
+        const acc = ctx.kugou.getActiveAccount();
+        if (!acc) return { text: '未登录', tone: 'muted' };
+        const rec = ensureUserRecord(acc.userid);
+        const claimedToday = rec.claimed.includes(formatDate());
+        const streak = calcStreak(rec.claimed);
+        if (claimedToday) {
+          return { text: streak > 1 ? `已签 · ${streak}天` : '今日已签 ✓', tone: 'success' };
+        }
+        return { text: '今日待签', tone: 'accent' };
+      },
+
       render() {
         const acc = ctx.kugou.getActiveAccount();
         const accounts = ctx.kugou.listAccounts();
@@ -535,8 +594,8 @@ module.exports = defineMelunePlugin({
                   {
                     type: 'notice',
                     tone: 'info',
-                    title: '尚未登录账号',
-                    text: '请先在「档案统计」登录酷狗账号。本扩展全程零明文 Token 接触，由宿主代签执行。',
+                    title: '请先登录酷狗账号',
+                    text: '在「我的」登录账号后，即可一键领取每日畅听 VIP 并同步月度打卡记录。',
                   },
                 ],
               },
@@ -544,9 +603,8 @@ module.exports = defineMelunePlugin({
           };
         }
 
-        // Lazily hydrate cloud monthly history on panel open (throttled per 60s)
         const lastSyncAt = lastSyncedMap[acc.userid] || 0;
-        if (!syncingCloud && Date.now() - lastSyncAt > 60_000) {
+        if (!syncingCloud && Date.now() - lastSyncAt > 45_000) {
           void syncCloudState(acc.userid, true);
         }
 
@@ -568,7 +626,7 @@ module.exports = defineMelunePlugin({
         const actionButtons = [
           {
             id: 'claim-active',
-            label: running ? '同步中…' : claimedToday ? '今日已签 · 重新核验' : '一键今日签到',
+            label: running ? '签到中…' : claimedToday ? '今日已签 · 核验' : '一键今日签到',
             action: 'claim_active',
             variant: 'primary',
             loading: running,
@@ -585,7 +643,7 @@ module.exports = defineMelunePlugin({
         } else {
           actionButtons.push({
             id: 'sync-cloud',
-            label: syncingCloud ? '拉取中…' : '同步云端日历',
+            label: syncingCloud ? '同步中…' : '刷新云端日历',
             action: 'sync_cloud',
             variant: 'secondary',
             loading: syncingCloud,
@@ -596,7 +654,7 @@ module.exports = defineMelunePlugin({
         const primaryBlocks = [
           {
             type: 'hero-stat',
-            label: `${acc.nickname} · 畅听权益剩余`,
+            label: `${acc.nickname} · 畅听剩余`,
             value: remainDays,
             unit: '天',
             sub: endTimeStr ? `有效期至 ${endTimeStr}` : '点击下方按钮同步最新权益状态',
@@ -613,26 +671,25 @@ module.exports = defineMelunePlugin({
         }
 
         return {
-          subtitle: '由宿主代签执行并自动同步云端打卡记录，所有数据保存在隔离沙盒。',
           sections: [
             { title: '今日打卡', blocks: primaryBlocks },
             { title: '本月打卡日历', blocks: [{ type: 'calendar', title: cal.title, cells: cal.cells }] },
             {
-              title: '偏好设置',
+              title: '自动化设置',
               blocks: [
                 {
                   type: 'toggle',
                   id: 'autoRunOnLaunch',
-                  label: '启动时自动静默签到',
-                  sub: '默认关闭；开启后每日首次打开弥音时自动完成同步',
+                  label: '打开软件自动静默签到',
+                  sub: '开启后每天首次打开弥音时自动领取今日畅听',
                   value: Boolean(config.autoRunOnLaunch),
                   action: 'toggle_config',
                 },
                 {
                   type: 'toggle',
                   id: 'enableConceptTasks',
-                  label: '启用概念版 4 步任务链路',
-                  sub: '包含广告打卡与 4 通道听歌时长上报',
+                  label: '附加概念版任务链路',
+                  sub: '额外执行广告与听歌打卡上报',
                   value: Boolean(config.enableConceptTasks),
                   action: 'toggle_config',
                 },

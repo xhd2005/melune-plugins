@@ -1,24 +1,21 @@
-// melune-team-vip v1.1.0 (melune-ext/v1)
+// melune-team-vip v1.2.0 (melune-ext/v1)
 // MIT License — Adapted for melune-ext/v1 from oneday5799/EchoMusicPlugins/auto-team-vip (v1.2.5).
-// Implements the full v2 snapshot/lease automatic state machine:
-//   (1) GUARD -> (2) MYINFO (created + joined) -> auto-create -> (3) SNAPSHOT
-//   -> (4) DECIDE -> (5) ASSIGN (/v2/join) -> (6) JOIN_KUGOU (up to 3x retries)
-//   -> (7) RESULT (/v2/join/result) -> (8) VERIFY
-// Compliance boundary:
-//   - Auto-team switch defaults to OFF (zero external pool traffic when OFF).
-//   - Pool URL defaults to blank; user may paste a self-hosted Cloudflare Worker URL
-//     or tap the optional community v2 preset inside the plugin panel.
+// Zero-config automatic experience matching EchoMusic:
+//   - Built-in default community v2 pool (overridable in collapsible advanced settings)
+//   - Auto-team enabled out of the box when user installs this optional community plugin
+//   - Clean EchoMusic-style UI: Period + Time Window + Created Team (with reward) + Joined Team (with reward) + Auto Switch
+//   - Full (1)->(8) automatic state machine + heartbeat timer + clean teardown.
 
 let activeHeartbeatTimer = null;
 
 module.exports = defineMelunePlugin({
   async setup(ctx) {
-    const CONFIG_KEY = 'config.v2';
+    const CONFIG_KEY = 'config.v3';
     const TOKENS_KEY = 'poolTokens.v2';
     const DISABLED_KEY = 'poolAuthDisabled.v2';
     const LAST_PERIOD_KEY = 'lastPeriodId.v2';
 
-    const COMMUNITY_V2_PRESET = 'https://echo-team-pool.oneday.vip';
+    const DEFAULT_COMMUNITY_POOL = 'https://echo-team-pool.oneday.vip';
     const COMPAT_PLUGIN_VERSION = '1.2.5';
     const TARGET_MEMBERS = 3;
     const RETRY_MAX = 3;
@@ -37,15 +34,14 @@ module.exports = defineMelunePlugin({
     const logWarn = (msg) => typeof ctx.log === 'function' && ctx.log('warn', msg);
 
     let config = await ctx.storage.get(CONFIG_KEY, {
-      autoEnabled: false,
-      poolUrl: '',
+      autoEnabled: true,
+      customPoolUrl: '',
     });
     let poolTokens = await ctx.storage.get(TOKENS_KEY, {});
     let poolAuthDisabled = await ctx.storage.get(DISABLED_KEY, {});
 
     let running = false;
     let runChain = Promise.resolve();
-    let heartbeatTimer = null;
     let lastRunAt = 0;
     let lastFullAt = 0;
     let lastSnapshotAt = 0;
@@ -56,13 +52,14 @@ module.exports = defineMelunePlugin({
     let pool429Until = 0;
 
     const state = {
-      period: null, // { periodId, periodName, startTime, endTime, active, totalMembers }
-      periodState: 'unknown', // unknown | active | inactive | error
-      created: null, // { code, memberCount, captain, members, vipDesc }
-      joined: null, // { code, memberCount, captain, members, vipDesc }
+      period: null,
+      periodState: 'unknown',
+      created: null,
+      joined: null,
       joinedChecked: false,
       statusMessage: '',
       statusTone: 'info',
+      lastErrorDetail: '',
       flowSteps: [],
       lastSyncTime: '',
     };
@@ -75,10 +72,14 @@ module.exports = defineMelunePlugin({
       return fallback;
     }
 
-    function normalizePoolUrl(raw) {
+    function normalizeHttps(raw) {
       const s = String(raw || '').trim().replace(/\/+$/, '');
       if (!s) return '';
       return /^https:\/\//i.test(s) ? s : '';
+    }
+
+    function getActivePoolBase() {
+      return normalizeHttps(config.customPoolUrl) || DEFAULT_COMMUNITY_POOL;
     }
 
     function extractBody(resOrErr) {
@@ -104,7 +105,6 @@ module.exports = defineMelunePlugin({
         periodName: String(pick(current, ['name', 'period_name', 'title'], `第 ${periodId} 期`)).trim(),
         startTime: String(pick(current, ['start_time'], '')).trim(),
         endTime: String(pick(current, ['end_time'], '')).trim(),
-        // KuGou period API uses status === 0 for currently active period!
         active: statusRaw === 0,
         totalMembers: total >= TARGET_MEMBERS ? total : TARGET_MEMBERS,
       };
@@ -133,12 +133,18 @@ module.exports = defineMelunePlugin({
         if (!code) return null;
         const listLen = Array.isArray(t.member_list) ? t.member_list.length : 0;
         const mc = listLen > 0 ? listLen : Number(pick(t, ['member_count', 'count', 'members_count', 'current_count'], 1));
+        const members = toMembers(t.member_list);
+        let vipDesc = String(pick(t, ['vip_desc', 'reward_desc'], '')).trim();
+        if (!vipDesc && members.length) {
+          const ownReward = members.find((m) => m.reward);
+          if (ownReward) vipDesc = ownReward.reward;
+        }
         return {
           code,
           memberCount: Math.min(TARGET_MEMBERS, Math.max(1, Math.round(Number(mc) || 1))),
           captain: String(pick(t, ['captain'], '')),
-          members: toMembers(t.member_list),
-          vipDesc: String(pick(t, ['vip_desc', 'reward_desc'], '')),
+          members,
+          vipDesc,
         };
       };
       const createList = Array.isArray(d.my_create_team_list) ? d.my_create_team_list : [];
@@ -197,6 +203,11 @@ module.exports = defineMelunePlugin({
       return Date.now() >= poolBackoff.nextAttemptAt && Date.now() >= pool429Until;
     }
 
+    function poolWaitMinutes() {
+      const rem = Math.max(poolBackoff.nextAttemptAt, pool429Until) - Date.now();
+      return Math.max(1, Math.ceil(rem / 60_000));
+    }
+
     function markPoolUp() {
       poolBackoff.step = 0;
       poolBackoff.nextAttemptAt = 0;
@@ -227,12 +238,13 @@ module.exports = defineMelunePlugin({
     }
 
     async function poolPost(path, payload) {
-      const base = normalizePoolUrl(config.poolUrl);
-      if (!base) return { ok: false, status: 0, data: null, error: '未配置有效的 HTTPS 码池地址' };
+      const base = getActivePoolBase();
       const headers = {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'Accept-Language': 'zh-CN,zh;q=0.9',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
         'X-Plugin-Version': COMPAT_PLUGIN_VERSION,
       };
       const attemptOnce = async () => {
@@ -247,7 +259,7 @@ module.exports = defineMelunePlugin({
               status,
               data,
               cfChallenge: true,
-              error: '码池被 Cloudflare 质询拦截（若开了代理/VPN 请关闭后重试）',
+              error: '码池请求被 Cloudflare 拦截。若正在使用代理/VPN 请关闭后重试。',
             };
           }
           if (status === 403 && data && (data.error === 'version_mismatch' || data.error === 'version_missing')) {
@@ -276,8 +288,10 @@ module.exports = defineMelunePlugin({
 
     async function sendSnapshot(periodId, uid, teamInfo, confirm = false) {
       const authKey = `${periodId}:${uid}`;
-      if (poolAuthDisabled[authKey]) return { status: 'disabled', msg: '本期码池校验停用（下期恢复）' };
-      if (!confirm && !poolAvailable()) return { status: 'down', msg: '码池退避等待中，稍后自动重试' };
+      if (poolAuthDisabled[authKey]) return { status: 'disabled', msg: '本期码池校验停用（下期自动恢复）' };
+      if (!confirm && !poolAvailable()) {
+        return { status: 'down', msg: `码池暂时不可用，约 ${poolWaitMinutes()} 分钟后自动重试` };
+      }
 
       const payload = {
         period_id: periodId,
@@ -314,20 +328,20 @@ module.exports = defineMelunePlugin({
       if (r.status === 401) {
         poolAuthDisabled[authKey] = true;
         await ctx.storage.set(DISABLED_KEY, poolAuthDisabled);
-        return { status: 'disabled', msg: '码池身份校验失败，本期已停用（下期自动恢复）' };
+        return { status: 'disabled', msg: '身份校验失败，本期码池已停用（下期恢复）' };
       }
       if (r.status === 429) {
         pool429Until = Date.now() + POOL_429_BACKOFF_MS;
         return { status: 'down', msg: '码池限速中，1 分钟后自动重试' };
       }
       markPoolDown();
-      return { status: 'down', msg: r.error || `码池暂不可用（HTTP ${r.status || '网络异常'}）` };
+      return { status: 'down', msg: r.error || `码池暂时不可用，约 ${poolWaitMinutes()} 分钟后自动重试` };
     }
 
     function formatClock() {
       const d = new Date();
       const pad = (n) => String(n).padStart(2, '0');
-      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
 
     async function executeFlow(reason, opts = {}) {
@@ -339,7 +353,7 @@ module.exports = defineMelunePlugin({
       const acc = ctx.kugou.getActiveAccount();
       if (!acc) {
         state.statusTone = 'warning';
-        state.statusMessage = '请先在「档案统计」登录酷狗账号';
+        state.statusMessage = '请先在「我的」登录酷狗账号';
         ctx.ui.refreshPanel();
         return;
       }
@@ -349,32 +363,30 @@ module.exports = defineMelunePlugin({
 
       running = true;
       const steps = [
-        { label: '① 查询当期活动', status: 'running', detail: '查询中…' },
-        { label: '② 核验我的队伍', status: 'idle', detail: '' },
+        { label: '查询当期活动', status: 'running', detail: '查询中…' },
+        { label: '核验双维度队伍', status: 'idle', detail: '' },
       ];
       if (config.autoEnabled && !snapshotOnly) {
-        steps.push({ label: '③ 上报码池快照', status: 'idle', detail: '' });
-        steps.push({ label: '④ 自动匹配并入队', status: 'idle', detail: '' });
+        steps.push({ label: '同步组队码池', status: 'idle', detail: '' });
+        steps.push({ label: '自动匹配入队', status: 'idle', detail: '' });
       }
       state.flowSteps = steps;
       ctx.ui.refreshPanel();
 
       try {
-        // ① GUARD: /team/period/info
+        // ① GUARD
         const pRes = await callKugouSafe('/team/period/info', {}, uid);
         const pParsed = parseBizResponse(pRes);
         const period = pParsed.bizOk ? normalizePeriod(pParsed.body) : null;
         if (!period) {
           state.period = null;
           state.periodState = 'error';
-          steps[0] = {
-            label: '① 查询当期活动',
-            status: 'failed',
-            detail: pParsed.errorMsg || '暂未获取到活动期次',
-          };
+          const msg = pParsed.errorMsg || '暂未获取到活动期次';
+          steps[0] = { label: '查询当期活动', status: 'failed', detail: msg };
           state.statusTone = 'error';
-          state.statusMessage = steps[0].detail;
-          logWarn(`期次查询失败: ${steps[0].detail}`);
+          state.statusMessage = msg;
+          state.lastErrorDetail = `endpoint=/team/period/info status=${pRes.status} msg=${msg}`;
+          logWarn(`期次查询失败: ${msg}`);
           return;
         }
 
@@ -393,29 +405,26 @@ module.exports = defineMelunePlugin({
         state.period = period;
         state.periodState = period.active ? 'active' : 'inactive';
         steps[0] = {
-          label: '① 查询当期活动',
+          label: '查询当期活动',
           status: period.active ? 'success' : 'skipped',
           detail: period.active ? period.periodName : `${period.periodName}（未开启）`,
         };
         if (!period.active) {
           state.statusTone = 'warning';
-          state.statusMessage = '当前活动期次未开启，将在下一期自动继续';
+          state.statusMessage = '当前活动期次未开启，下一期将自动继续';
           return;
         }
 
-        // ② MYINFO: /team/my/info (two-dimensional: created + joined)
-        steps[1] = { label: '② 核验我的队伍', status: 'running', detail: '读取中…' };
+        // ② MYINFO
+        steps[1] = { label: '核验双维度队伍', status: 'running', detail: '同步中…' };
         ctx.ui.refreshPanel();
         const infoRes = await callKugouSafe('/team/my/info', { period_id: period.periodId }, uid);
         const infoParsed = parseBizResponse(infoRes);
         if (!infoParsed.bizOk) {
-          steps[1] = {
-            label: '② 核验我的队伍',
-            status: 'failed',
-            detail: infoParsed.errorMsg || '获取队伍状态失败',
-          };
+          const msg = infoParsed.errorMsg || '获取队伍状态失败';
+          steps[1] = { label: '核验双维度队伍', status: 'failed', detail: msg };
           state.statusTone = 'error';
-          state.statusMessage = steps[1].detail;
+          state.statusMessage = msg;
           return;
         }
         let myInfo = normalizeTeamInfo(infoParsed.body);
@@ -424,44 +433,19 @@ module.exports = defineMelunePlugin({
         state.joinedChecked = myInfo.joinedChecked;
         state.lastSyncTime = formatClock();
 
-        // Manual mode (auto switch OFF): ZERO pool traffic!
+        // Auto OFF: zero external pool requests
         if (!config.autoEnabled) {
           lastSnapshotAt = Date.now();
-          steps[1] = {
-            label: '② 核验我的队伍',
-            status: 'success',
-            detail: myInfo.joined
-              ? `已入队 ${myInfo.joined.code}（${myInfo.joined.memberCount}/${period.totalMembers}）`
-              : myInfo.created
-                ? `已建队 ${myInfo.created.code}（待入他队）`
-                : '暂未组队（可开启自动组队或手动加入）',
-          };
-          state.statusTone = 'info';
-          state.statusMessage = `已同步「${period.periodName}」（纯端侧模式，零外部码池通信）`;
-          logInfo(`手动查队完成 (${reason})`);
-          return;
-        }
-
-        // Auto mode requires a valid HTTPS v2 pool URL
-        const poolBase = normalizePoolUrl(config.poolUrl);
-        if (!poolBase) {
-          steps[1] = { label: '② 核验我的队伍', status: 'success', detail: '已读取双维度队伍状态' };
-          if (steps[2]) steps[2] = { label: '③ 上报码池快照', status: 'failed', detail: '尚未配置 v2 码池地址' };
-          state.statusTone = 'warning';
-          state.statusMessage = '自动组队已打开，请在下方选择兼容池或填入自建 v2 Worker 地址';
-          if (!silent) ctx.ui.toast('请先在下方配置 v2 码池地址');
+          steps[1] = { label: '核验双维度队伍', status: 'success', detail: '已同步酷狗队伍状态' };
+          state.statusMessage = '';
           return;
         }
 
         // Auto-create own team if missing
         if (!myInfo.created) {
-          steps[1] = { label: '② 核验我的队伍', status: 'running', detail: '自动创建我的队伍…' };
+          steps[1] = { label: '核验双维度队伍', status: 'running', detail: '自动创建我的队伍…' };
           ctx.ui.refreshPanel();
-          const createRes = await callKugouSafe('/team/my', { period_id: period.periodId }, uid);
-          const createParsed = parseBizResponse(createRes);
-          if (!createParsed.bizOk) {
-            logWarn(`自动建队未成功: ${createParsed.errorMsg || '继续尝试加入他队'}`);
-          }
+          await callKugouSafe('/team/my', { period_id: period.periodId }, uid);
           const reInfoRes = await callKugouSafe('/team/my/info', { period_id: period.periodId }, uid);
           const reInfoParsed = parseBizResponse(reInfoRes);
           if (reInfoParsed.bizOk) {
@@ -472,51 +456,45 @@ module.exports = defineMelunePlugin({
           }
         }
         steps[1] = {
-          label: '② 核验我的队伍',
+          label: '核验双维度队伍',
           status: 'success',
-          detail: myInfo.created ? `自有队 ${myInfo.created.code}` : '已核验状态',
+          detail: myInfo.created ? `已建队 ${myInfo.created.code}` : '已核验',
         };
 
         // ③ SNAPSHOT
         if (steps[2]) {
-          steps[2] = { label: '③ 上报码池快照', status: 'running', detail: '同步中…' };
+          steps[2] = { label: '同步组队码池', status: 'running', detail: '上报快照…' };
           ctx.ui.refreshPanel();
         }
         const snap = await sendSnapshot(period.periodId, uid, myInfo, false);
         lastSnapshotAt = Date.now();
         if (snap.status !== 'ok') {
-          if (steps[2]) steps[2] = { label: '③ 上报码池快照', status: 'failed', detail: snap.msg };
+          if (steps[2]) steps[2] = { label: '同步组队码池', status: 'failed', detail: snap.msg };
           state.statusTone = 'warning';
           state.statusMessage = snap.msg;
-          logWarn(`码池快照失败: ${snap.msg}`);
+          state.lastErrorDetail = `pool=${getActivePoolBase()} period=${period.periodId} msg=${snap.msg}`;
+          logWarn(`码池同步失败: ${snap.msg}`);
           return;
         }
-        if (steps[2]) steps[2] = { label: '③ 上报码池快照', status: 'success', detail: '已同步双向名额' };
+        if (steps[2]) steps[2] = { label: '同步组队码池', status: 'success', detail: '快照已同步' };
 
-        if (snapshotOnly) {
-          state.statusTone = 'success';
-          state.statusMessage = '保活快照同步完成';
-          return;
-        }
-
-        // ④ DECIDE: Already joined => terminal state for this period!
-        if (myInfo.joined) {
+        if (snapshotOnly || myInfo.joined) {
           if (steps[3]) {
             steps[3] = {
-              label: '④ 自动匹配并入队',
+              label: '自动匹配入队',
               status: 'already',
-              detail: `已加入 ${myInfo.joined.code}（${myInfo.joined.memberCount}/${period.totalMembers}）`,
+              detail: myInfo.joined ? `已加入 ${myInfo.joined.code}` : '保活完成',
             };
           }
-          state.statusTone = 'success';
-          state.statusMessage = `本期已成功入队（${myInfo.joined.code}），将每 30 分钟自动保活`;
-          logInfo(`已在队中 ${myInfo.joined.code}`);
+          state.statusMessage = '';
+          state.lastErrorDetail = '';
+          logInfo(`组队状态健康 (${reason})`);
           return;
         }
 
-        // ⑤→⑦ ASSIGN / JOIN_KUGOU / RESULT (up to RETRY_MAX attempts)
+        // ⑤→⑦ ASSIGN / JOIN / RESULT
         if (steps[3]) {
-          steps[3] = { label: '④ 自动匹配并入队', status: 'running', detail: '向码池申领队友码…' };
+          steps[3] = { label: '自动匹配入队', status: 'running', detail: '自动匹配车队中…' };
           ctx.ui.refreshPanel();
         }
         const excludedCodes = new Set();
@@ -525,7 +503,7 @@ module.exports = defineMelunePlugin({
 
         for (let attempt = 1; attempt <= RETRY_MAX; attempt += 1) {
           if (!poolAvailable()) {
-            lastFailReason = '码池退避中，稍后自动重试';
+            lastFailReason = `码池暂时不可用，约 ${poolWaitMinutes()} 分钟后自动重试`;
             break;
           }
           const assignRes = await poolPost('/v2/join', {
@@ -538,13 +516,13 @@ module.exports = defineMelunePlugin({
             if (assignRes.status === 401) {
               poolAuthDisabled[`${period.periodId}:${uid}`] = true;
               await ctx.storage.set(DISABLED_KEY, poolAuthDisabled);
-              lastFailReason = '码池鉴权失败，本期已停用';
+              lastFailReason = '身份校验失败，本期码池停用（下期恢复）';
             } else if (assignRes.status === 429) {
               pool429Until = Date.now() + POOL_429_BACKOFF_MS;
               lastFailReason = '码池限速中，稍后自动重试';
             } else {
               markPoolDown();
-              lastFailReason = assignRes.error || `码池暂不可用（HTTP ${assignRes.status || 0}）`;
+              lastFailReason = assignRes.error || `码池暂时不可用，约 ${poolWaitMinutes()} 分钟后自动重试`;
             }
             break;
           }
@@ -558,23 +536,13 @@ module.exports = defineMelunePlugin({
           const leaseId = String(d.lease_id || '').trim();
           if (d.reason === 'pool_empty' || !targetCode) {
             markPoolEmpty();
-            lastFailReason = '码池暂无空位队伍，将按退避间隔自动继续等待';
+            lastFailReason = '当前码池暂无空位队伍，将自动持续等待匹配';
             break;
           }
 
           clearPoolEmpty();
-          if (steps[3]) {
-            steps[3] = {
-              label: '④ 自动匹配并入队',
-              status: 'running',
-              detail: `第 ${attempt}/${RETRY_MAX} 次尝试加入 ${targetCode}…`,
-            };
-            ctx.ui.refreshPanel();
-          }
-
           const joinRes = await callKugouSafe('/team/join', { team_code: targetCode }, uid);
           const joinParsed = parseBizResponse(joinRes);
-
           if (joinParsed.bizOk) {
             if (leaseId) {
               await poolPost('/v2/join/result', {
@@ -587,7 +555,7 @@ module.exports = defineMelunePlugin({
               }).catch(() => {});
             }
             joinedOk = true;
-            logInfo(`自动入队成功: ${targetCode}`);
+            logInfo(`自动加入车队成功: ${targetCode}`);
             break;
           }
 
@@ -603,23 +571,17 @@ module.exports = defineMelunePlugin({
               error_kind: errInfo.kind,
             }).catch(() => {});
           }
-
           if (errInfo.kind === 'already_joined') {
-            // Account or device already joined a team this period
             joinedOk = true;
-            logWarn(`酷狗返回终态 (${errInfo.errorCode}): ${lastFailReason}`);
             break;
           }
-
           if (errInfo.kind === 'full' || errInfo.kind === 'invalid') {
             excludedCodes.add(targetCode);
           }
-          if (attempt < RETRY_MAX) {
-            await sleep(RETRY_DELAY_MS);
-          }
+          if (attempt < RETRY_MAX) await sleep(RETRY_DELAY_MS);
         }
 
-        // ⑧ VERIFY: re-query KuGou and confirm snapshot
+        // ⑧ VERIFY
         const verifyRes = await callKugouSafe('/team/my/info', { period_id: period.periodId }, uid);
         const verifyParsed = parseBizResponse(verifyRes);
         if (verifyParsed.bizOk) {
@@ -632,31 +594,24 @@ module.exports = defineMelunePlugin({
         }
 
         if (myInfo.joined || joinedOk) {
-          const codeLabel = (myInfo.joined && myInfo.joined.code) || '已入队';
           if (steps[3]) {
             steps[3] = {
-              label: '④ 自动匹配并入队',
+              label: '自动匹配入队',
               status: 'success',
-              detail: myInfo.joined
-                ? `已加入 ${codeLabel}（${myInfo.joined.memberCount}/${period.totalMembers}）`
-                : lastFailReason || '已确认入队状态',
+              detail: myInfo.joined ? `已加入 ${myInfo.joined.code}` : '已确认入队',
             };
           }
-          state.statusTone = 'success';
-          state.statusMessage = myInfo.joined
-            ? `自动组队成功！已加入队伍 ${myInfo.joined.code}`
-            : lastFailReason || '已核验本期入队状态';
-          if (!silent) {
+          state.statusMessage = '';
+          state.lastErrorDetail = '';
+          if (!silent && myInfo.joined) {
             ctx.ui.haptic('success');
-            ctx.ui.toast(state.statusMessage);
+            ctx.ui.toast(`已自动加入车队 ${myInfo.joined.code}`);
           }
         } else {
-          if (steps[3]) {
-            steps[3] = { label: '④ 自动匹配并入队', status: 'failed', detail: lastFailReason || '本轮未匹配到空位' };
-          }
+          if (steps[3]) steps[3] = { label: '自动匹配入队', status: 'failed', detail: lastFailReason || '暂未匹配到空位' };
           state.statusTone = 'warning';
-          state.statusMessage = lastFailReason || '本轮暂未匹配成功，将按心跳周期自动重试';
-          if (!silent) ctx.ui.toast(state.statusMessage);
+          state.statusMessage = lastFailReason || '本轮暂未匹配成功，将自动重试';
+          state.lastErrorDetail = `period=${period.periodId} msg=${state.statusMessage}`;
         }
       } finally {
         running = false;
@@ -669,42 +624,10 @@ module.exports = defineMelunePlugin({
       return runChain;
     }
 
-    async function manualCreateTeam() {
-      const acc = ctx.kugou.getActiveAccount();
-      if (!acc) {
-        ctx.ui.toast('请先登录酷狗账号');
-        return;
-      }
-      if (!state.period) {
-        await enqueueFlow('pre_create', { force: true, silent: true });
-      }
-      if (!state.period || !state.period.active) {
-        ctx.ui.toast('当前无进行中的组队期次');
-        return;
-      }
-      running = true;
-      ctx.ui.refreshPanel();
-      try {
-        const res = await callKugouSafe('/team/my', { period_id: state.period.periodId }, acc.userid);
-        const parsed = parseBizResponse(res);
-        if (!parsed.bizOk) {
-          state.statusTone = 'error';
-          state.statusMessage = parsed.errorMsg || '创建队伍失败';
-          ctx.ui.toast(state.statusMessage);
-          return;
-        }
-        ctx.ui.haptic('success');
-        ctx.ui.toast('队伍已创建');
-      } finally {
-        running = false;
-      }
-      await enqueueFlow('after_create', { force: true, silent: true });
-    }
-
     async function manualJoinCode(rawCode) {
       const code = String(rawCode || '').trim();
       if (!code) {
-        ctx.ui.toast('请输入有效的队伍邀请码');
+        ctx.ui.toast('请输入队伍邀请码');
         return;
       }
       const acc = ctx.kugou.getActiveAccount();
@@ -718,34 +641,26 @@ module.exports = defineMelunePlugin({
         const res = await callKugouSafe('/team/join', { team_code: code }, acc.userid);
         const parsed = parseBizResponse(res);
         if (!parsed.bizOk) {
-          state.statusTone = 'error';
-          state.statusMessage = parsed.errorMsg || `加入队伍失败（错误码 ${parsed.errorCode || '-'}）`;
-          ctx.ui.toast(state.statusMessage);
+          ctx.ui.toast(parsed.errorMsg || `加入失败（错误码 ${parsed.errorCode || '-'}）`);
           return;
         }
         ctx.ui.haptic('success');
-        state.statusTone = 'success';
-        state.statusMessage = `已手动加入队伍 ${code}`;
-        ctx.ui.toast(state.statusMessage);
+        ctx.ui.toast(`已加入队伍 ${code}`);
       } finally {
         running = false;
       }
       await enqueueFlow('after_manual_join', { force: true, silent: true });
     }
 
-    // Periodic heartbeat engine (only runs full/snapshot automatically when autoEnabled === true)
     if (activeHeartbeatTimer) {
       clearInterval(activeHeartbeatTimer);
       activeHeartbeatTimer = null;
     }
-    heartbeatTimer = setInterval(() => {
+    activeHeartbeatTimer = setInterval(() => {
       if (!config.autoEnabled || running) return;
-      if (!normalizePoolUrl(config.poolUrl)) return;
       const now = Date.now();
       if (state.periodState === 'inactive') {
-        if (now - lastRunAt >= INACTIVE_PROBE_INTERVAL_MS) {
-          void enqueueFlow('heartbeat_inactive', { silent: true });
-        }
+        if (now - lastRunAt >= INACTIVE_PROBE_INTERVAL_MS) void enqueueFlow('heartbeat_inactive', { silent: true });
         return;
       }
       if (state.joined) {
@@ -758,21 +673,37 @@ module.exports = defineMelunePlugin({
         void enqueueFlow('heartbeat_retry', { silent: true });
       }
     }, HEARTBEAT_TICK_MS);
-    activeHeartbeatTimer = heartbeatTimer;
 
     ctx.onAppLaunch(async () => {
-      if (!config.autoEnabled || !normalizePoolUrl(config.poolUrl)) return;
+      if (!config.autoEnabled) return;
       await sleep(1800);
       await enqueueFlow('app_launch', { force: true, silent: true });
     });
 
     ctx.onAuthLogin(async () => {
-      if (!config.autoEnabled || !normalizePoolUrl(config.poolUrl)) return;
+      if (!config.autoEnabled) return;
       await sleep(1200);
       await enqueueFlow('auth_login', { force: true, silent: true });
     });
 
     ctx.registerPanel({
+      getBadge() {
+        if (!ctx.kugou.getActiveAccount()) return { text: '未登录', tone: 'muted' };
+        const total = (state.period && state.period.totalMembers) || TARGET_MEMBERS;
+        const pName = state.period ? state.period.periodName : '';
+        if (state.joined) {
+          const full = state.joined.memberCount >= total;
+          return {
+            text: `${pName ? `${pName} ` : ''}${state.joined.memberCount}/${total}`,
+            tone: full ? 'success' : 'accent',
+          };
+        }
+        if (config.autoEnabled) {
+          return { text: pName ? `${pName} 自动中` : '自动运行中', tone: 'accent' };
+        }
+        return { text: '已关闭', tone: 'muted' };
+      },
+
       render() {
         const acc = ctx.kugou.getActiveAccount();
         if (!acc) {
@@ -783,8 +714,8 @@ module.exports = defineMelunePlugin({
                   {
                     type: 'notice',
                     tone: 'info',
-                    title: '尚未登录账号',
-                    text: '请先在「档案统计」登录酷狗账号，本扩展通过宿主安全代签访问 /team/* 接口。',
+                    title: '请先登录酷狗账号',
+                    text: '在「我的」登录账号后，自动组队将立即为您完成建队、匹配与瓜分 VIP。',
                   },
                 ],
               },
@@ -792,8 +723,7 @@ module.exports = defineMelunePlugin({
           };
         }
 
-        // Passively fetch KuGou team status when user opens panel (throttled every 45s)
-        if (!running && Date.now() - lastPanelFetchAt > 45_000) {
+        if (!running && Date.now() - lastPanelFetchAt > 40_000) {
           lastPanelFetchAt = Date.now();
           void enqueueFlow('panel_open', {
             force: true,
@@ -803,40 +733,44 @@ module.exports = defineMelunePlugin({
         }
 
         const total = (state.period && state.period.totalMembers) || TARGET_MEMBERS;
-        const poolBase = normalizePoolUrl(config.poolUrl);
-        const heroValue = state.joined
-          ? `${state.joined.memberCount}/${total}`
-          : state.created
-            ? `${state.created.memberCount}/${total}`
-            : state.period
-              ? '待组队'
-              : '--';
-        const heroBadge = config.autoEnabled
-          ? poolBase
-            ? state.joined
-              ? '自动保活中'
-              : '自动匹配中'
-            : '待配码池'
-          : '手动模式';
+        const timeRange =
+          state.period && state.period.startTime && state.period.endTime
+            ? `${state.period.startTime} ~ ${state.period.endTime}`
+            : state.period && state.period.endTime
+              ? `活动截止 ${state.period.endTime}`
+              : '正在同步本期活动时间…';
 
-        const overviewBlocks = [
+        const createdSummary = state.created
+          ? `${state.created.memberCount}/${total} 人${state.created.vipDesc ? ` · ${state.created.vipDesc}` : ''}`
+          : '等待自动创建';
+        const joinedSummary = state.joined
+          ? `${state.joined.memberCount}/${total} 人${state.joined.vipDesc ? ` · ${state.joined.vipDesc}` : ''}`
+          : config.autoEnabled
+            ? '自动匹配中…'
+            : '尚未加入';
+
+        const mainBlocks = [
           {
             type: 'hero-stat',
-            label: state.period ? state.period.periodName : '酷狗概念版 · 组队领 VIP',
-            value: heroValue,
-            unit: state.joined ? '已入队' : state.created ? '自有队' : '',
-            sub: state.period && state.period.endTime
-              ? `活动截止 ${state.period.endTime}${state.lastSyncTime ? ` · 更新于 ${state.lastSyncTime}` : ''}`
-              : '开启自动组队并配置 v2 码池即可全自动建队、匹配与保活',
-            badge: heroBadge,
+            label: state.period ? `活动期次 · ${state.period.periodName}` : '酷狗概念版组队瓜分 VIP',
+            value: state.joined
+              ? `${state.joined.memberCount}/${total}`
+              : state.created
+                ? `${state.created.memberCount}/${total}`
+                : running
+                  ? '…'
+                  : '--',
+            unit: state.joined && state.joined.memberCount >= total ? '已满员' : state.joined ? '已入队' : '',
+            sub: timeRange,
+            badge: config.autoEnabled ? (state.joined ? '自动保活' : '自动组队中') : '已暂停',
           },
           {
             type: 'toggle',
             id: 'autoEnabled',
-            label: '开启自动组队',
+            label: '自动组队',
             sub: config.autoEnabled
-              ? '已启用 ①→⑧ 自动状态机（启动/登录自动执行 + 定时保活）'
-              : '默认关闭；关闭时与任何外部码池零通信，仅纯端侧查队与手动加入',
+              ? '全自动建队、匹配队友与定时保活，无需任何手动操作'
+              : '已关闭；关闭时仅查询队伍状态，不连接组队码池',
             value: Boolean(config.autoEnabled),
             action: 'toggle_auto',
           },
@@ -844,184 +778,140 @@ module.exports = defineMelunePlugin({
             type: 'button-row',
             buttons: [
               {
-                id: 'run-now',
-                label: running ? '执行中…' : config.autoEnabled ? '立即执行自动组队' : '刷新当期状态',
+                id: 'refresh-now',
+                label: running ? '同步中…' : '立即刷新',
                 action: 'run_now',
-                variant: 'primary',
-                loading: running,
-              },
-              {
-                id: 'create-team',
-                label: state.created ? '已创建自有队' : '一键创建队伍',
-                action: 'create_team',
                 variant: 'secondary',
-                disabled: running || Boolean(state.created),
+                loading: running,
               },
             ],
           },
         ];
 
         if (state.statusMessage) {
-          overviewBlocks.push({
-            type: 'notice',
-            tone: state.statusTone,
-            text: state.statusMessage,
-          });
-        }
-        if (state.flowSteps.length) {
-          overviewBlocks.push({ type: 'steps', items: state.flowSteps });
+          mainBlocks.push({ type: 'notice', tone: state.statusTone, text: state.statusMessage });
         }
 
-        // Section 2: Two-dimensional team status (Created + Joined)
         const teamBlocks = [];
         if (state.created) {
-          const memberNames = state.created.members.map((m) => m.nick || m.userid).filter(Boolean).join('、');
           teamBlocks.push({
             type: 'copy-code',
-            label: `我创建的队伍（${state.created.memberCount}/${total} 人）`,
+            label: `我创建的队伍（${createdSummary}）`,
             code: state.created.code,
-            hint: memberNames ? `队员：${memberNames}` : '点击右侧复制邀请码分享给好友',
+            hint: state.created.members.length
+              ? `成员：${state.created.members.map((m) => m.nick || m.userid).join('、')}`
+              : undefined,
           });
         }
-        teamBlocks.push({
-          type: 'kv-grid',
-          columns: 2,
-          items: [
-            {
-              label: '我创建的队伍',
-              value: state.created ? `${state.created.memberCount}/${total} · ${state.created.code}` : '暂未创建',
-              accent: Boolean(state.created),
-            },
-            {
-              label: '我加入的队伍',
-              value: state.joined ? `${state.joined.memberCount}/${total} · ${state.joined.code}` : '尚未入队',
-              accent: Boolean(state.joined),
-            },
-          ],
-        });
-
-        const sections = [
-          { title: '自动组队控制台', blocks: overviewBlocks },
-          { title: '我的队伍（双维度）', blocks: teamBlocks },
-          {
-            title: '手动加入队伍',
-            blocks: [
-              {
-                type: 'text-input',
-                id: 'manual_code',
-                label: '输入好友邀请码',
-                placeholder: '粘贴酷狗队伍邀请码（纯端侧直连）',
-                value: '',
-                submitLabel: '加入',
-                action: 'manual_join',
-                hint: '无需外部码池，直接调用酷狗官方 /team/join 接口入队。',
-              },
+        if (state.joined) {
+          teamBlocks.push({
+            type: 'copy-code',
+            label: `我加入的队伍（${joinedSummary}）`,
+            code: state.joined.code,
+            hint: state.joined.members.length
+              ? `成员：${state.joined.members.map((m) => m.nick || m.userid).join('、')}`
+              : undefined,
+          });
+        }
+        if (!state.created && !state.joined) {
+          teamBlocks.push({
+            type: 'kv-grid',
+            columns: 2,
+            items: [
+              { label: '我创建的队伍', value: createdSummary },
+              { label: '我加入的队伍', value: joinedSummary },
             ],
+          });
+        }
+
+        const advancedBlocks = [
+          {
+            type: 'text-input',
+            id: 'manual_code',
+            label: '手动加入好友队伍',
+            placeholder: '输入好友邀请码（可选）',
+            value: '',
+            submitLabel: '加入',
+            action: 'manual_join',
           },
           {
-            title: 'v2 自动码池配置',
-            blocks: [
-              {
-                type: 'text-input',
-                id: 'pool_url',
-                label: 'v2 组队码池 HTTPS 地址',
-                placeholder: '默认留空，可填自建 Worker 或点下方快捷预设',
-                value: config.poolUrl || '',
-                submitLabel: '保存',
-                action: 'save_pool_url',
-                hint: '支持标准 /v2/snapshot、/v2/join、/v2/join/result 协议（含仓库自带 team-pool-worker 模板）。',
-              },
-              {
-                type: 'badge-list',
-                title: '快捷预设（按需自选）',
-                items: [
-                  {
-                    label: '选用 EchoMusic 社区兼容池',
-                    active: poolBase === COMMUNITY_V2_PRESET,
-                    action: 'preset_pool',
-                    payload: { url: COMMUNITY_V2_PRESET },
-                  },
-                  {
-                    label: '清空地址（纯端侧）',
-                    active: !poolBase,
-                    action: 'preset_pool',
-                    payload: { url: '' },
-                  },
-                ],
-              },
-            ],
+            type: 'text-input',
+            id: 'custom_pool',
+            label: '自定义自建 v2 码池（留空默认用社区池）',
+            placeholder: '留空自动使用默认社区码池',
+            value: config.customPoolUrl || '',
+            submitLabel: '保存',
+            action: 'save_custom_pool',
+            hint: `当前正在使用：${config.customPoolUrl ? config.customPoolUrl : '内置默认社区 v2 码池'}`,
           },
         ];
+        if (state.flowSteps.length) {
+          advancedBlocks.push({ type: 'steps', items: state.flowSteps });
+        }
+        if (state.lastErrorDetail) {
+          advancedBlocks.push({
+            type: 'button-row',
+            buttons: [{ id: 'copy-err', label: '复制错误详情', action: 'copy_error', variant: 'secondary' }],
+          });
+        }
 
         return {
-          subtitle: '完整 ①→⑧ 自动组队状态机（MIT 协议改编自 oneday5799/auto-team-vip）。',
-          sections,
+          sections: [
+            { title: '本期组队状态', blocks: mainBlocks },
+            { title: '我的队伍', blocks: teamBlocks },
+            {
+              blocks: [
+                {
+                  type: 'collapsible',
+                  id: 'team-advanced',
+                  title: '更多选项（手动加队 / 自建码池）',
+                  summary: config.customPoolUrl ? '已设自建池' : '默认免配置',
+                  defaultOpen: false,
+                  blocks: advancedBlocks,
+                },
+              ],
+            },
+          ],
         };
       },
 
       async onAction(action, payload) {
         if (action === 'toggle_auto') {
-          const next = Boolean(payload && payload.value);
-          config = { ...config, autoEnabled: next };
+          config = { ...config, autoEnabled: Boolean(payload && payload.value) };
           await ctx.storage.set(CONFIG_KEY, config);
-          if (next) {
-            if (!normalizePoolUrl(config.poolUrl)) {
-              state.statusTone = 'warning';
-              state.statusMessage = '已开启自动组队，请在下方选择兼容池或保存自建 Worker 地址后自动启动';
-              ctx.ui.toast('请先在下方选择或填写 v2 码池地址');
-              ctx.ui.refreshPanel();
-            } else {
-              await enqueueFlow('toggle_on', { force: true, silent: false });
-            }
+          if (config.autoEnabled) {
+            await enqueueFlow('toggle_on', { force: true, silent: false });
           } else {
-            state.statusTone = 'info';
-            state.statusMessage = '已关闭自动组队，停止所有码池通信';
+            state.statusMessage = '';
             ctx.ui.refreshPanel();
           }
           return;
         }
         if (action === 'run_now') {
-          await enqueueFlow('manual_trigger', { force: true, silent: false });
-          return;
-        }
-        if (action === 'create_team') {
-          await manualCreateTeam();
+          await enqueueFlow('manual_refresh', { force: true, silent: false });
           return;
         }
         if (action === 'manual_join') {
           await manualJoinCode(payload && payload.value);
           return;
         }
-        if (action === 'save_pool_url') {
+        if (action === 'save_custom_pool') {
           const raw = String((payload && payload.value) || '').trim();
-          if (raw && !normalizePoolUrl(raw)) {
-            ctx.ui.toast('码池地址必须以 https:// 开头');
+          if (raw && !normalizeHttps(raw)) {
+            ctx.ui.toast('自建码池必须使用 https:// 开头');
             return;
           }
-          config = { ...config, poolUrl: normalizePoolUrl(raw) };
+          config = { ...config, customPoolUrl: normalizeHttps(raw) };
           await ctx.storage.set(CONFIG_KEY, config);
           markPoolUp();
           clearPoolEmpty();
-          ctx.ui.toast(config.poolUrl ? '已保存 v2 码池地址' : '已清空码池地址');
-          if (config.autoEnabled && config.poolUrl) {
-            await enqueueFlow('pool_saved', { force: true, silent: false });
-          } else {
-            ctx.ui.refreshPanel();
-          }
+          ctx.ui.toast(config.customPoolUrl ? '已切换至自建码池' : '已恢复默认社区码池');
+          if (config.autoEnabled) await enqueueFlow('pool_changed', { force: true, silent: true });
           return;
         }
-        if (action === 'preset_pool') {
-          const url = normalizePoolUrl(payload && payload.url);
-          config = { ...config, poolUrl: url };
-          await ctx.storage.set(CONFIG_KEY, config);
-          markPoolUp();
-          clearPoolEmpty();
-          ctx.ui.toast(url ? '已切换为社区兼容 v2 码池' : '已清空码池地址');
-          if (config.autoEnabled && url) {
-            await enqueueFlow('preset_selected', { force: true, silent: false });
-          } else {
-            ctx.ui.refreshPanel();
-          }
+        if (action === 'copy_error' && state.lastErrorDetail) {
+          await ctx.ui.copy(state.lastErrorDetail);
+          ctx.ui.toast('已复制诊断详情');
         }
       },
     });

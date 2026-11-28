@@ -517,6 +517,17 @@ module.exports = defineMelunePlugin({
     });
 
     ctx.registerPanel({
+      getBadge() {
+        const ch = config.channels || {};
+        const enabledCh = [ch.kuwo, ch.kugouAlt, ch.joox, ch.bilibili].filter(Boolean).length;
+        const pinnedCount = Object.keys(pinnedMap || {}).length;
+        if (!config.autoFallback) return { text: '仅手动换源', tone: 'muted' };
+        return {
+          text: pinnedCount > 0 ? `${enabledCh}通道 · 锁${pinnedCount}首` : `${enabledCh}通道就绪`,
+          tone: 'success',
+        };
+      },
+
       render() {
         const pinnedCount = Object.keys(pinnedMap || {}).length;
         return {

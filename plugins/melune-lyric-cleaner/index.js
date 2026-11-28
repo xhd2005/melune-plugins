@@ -53,6 +53,12 @@ module.exports = defineMelunePlugin({
     });
 
     ctx.registerPanel({
+      getBadge() {
+        if (!config.enabled) return { text: '已关闭', tone: 'muted' };
+        const n = Number(config.totalCleaned || 0);
+        return { text: n > 0 ? `已净化 ${n} 句` : '自动净化中', tone: 'success' };
+      },
+
       render() {
         return {
           subtitle: '实时作用于酷狗 KRC、网易云 LRC 与 LRCLIB 歌词渲染前。',

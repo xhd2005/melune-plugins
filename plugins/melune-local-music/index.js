@@ -1,20 +1,39 @@
-// melune-local-music v1.0.0 — Official MELUNE Local Audio Scanner & Metadata/Lyrics Enricher (melune-ext/v1)
-// Uses read-only Android MediaStore via ctx.media (zero all-files access, never edits/deletes local files).
-// Enriches local files with HD album art + normalized metadata + KuGou hash/mixSongId for KRC word-by-word lyrics,
-// while ALWAYS keeping resolvedUrl = content://... so ExoPlayer plays the real local file at 0ms offline!
+// melune-local-music v2.0.0 — Redesigned Local Audio Library & Smart Fingerprint Workbench (melune-ext/v1)
+// Features:
+// - Clean 3-tab MELUNE Liquid Glass UI: 曲库 (Songs / Artists Grid / Albums Grid / Folders) | 识曲 | 设置
+// - Single-track quick identify + Manual candidate search workbench with duration accuracy badges
+// - Shared album/artist cover propagation + 100% offline disk URI playback (content:// / file://)
 
 const STORAGE_ENRICH_MAP_KEY = 'enrich.map.v1';
 const STORAGE_PREFS_KEY = 'prefs.v1';
 const STORAGE_LAST_SCAN_KEY = 'lastScan.v1';
 const ENRICH_CONCURRENCY = 3;
-const TRACK_LIST_PAGE_SIZE = 50;
+const TRACK_LIST_PAGE_SIZE = 45;
 
 const AUDIO_EXT_RE = /\.(flac|mp3|m4a|ogg|wav|aac|ape|opus|wma|alac|aiff|dsf|dff)$/i;
 const QUALITY_TAG_RE =
   /[\[\(【（]\s*(?:flac|hq|sq|hr|hi-?res|320k|128k|mp3|wav|m4a|lossless|无损|母带|高品)\s*[\]\)】）]/gi;
-const LEADING_INDEX_RE = /^\d{1,2}\s*[.\-_、]\s*(?=\S)/;
+const LEADING_INDEX_RE = /^\d{1,3}\s*[.\-_、]\s*(?=\S)/;
 const VERSION_PENALTY_RE =
   /\b(dj|remix|live|karaoke|instrumental|cover|mashup)\b|伴奏|纯音乐|翻唱|铃声|串烧|慢摇|电音|现场版/i;
+
+const PLACEHOLDER_GRADIENTS = [
+  'linear-gradient(135deg, #3456be, #6366f1)',
+  'linear-gradient(135deg, #ec4899, #f43f5e)',
+  'linear-gradient(135deg, #0ea5e9, #2563eb)',
+  'linear-gradient(135deg, #10b981, #059669)',
+  'linear-gradient(135deg, #f59e0b, #ea580c)',
+  'linear-gradient(135deg, #8b5cf6, #6d28d9)',
+];
+
+function hashColor(str) {
+  let h = 0;
+  const s = String(str || 'melune');
+  for (let i = 0; i < s.length; i += 1) {
+    h = (h * 31 + s.charCodeAt(i)) | 0;
+  }
+  return PLACEHOLDER_GRADIENTS[Math.abs(h) % PLACEHOLDER_GRADIENTS.length];
+}
 
 function normalizeText(input) {
   return String(input || '')
@@ -59,9 +78,26 @@ function formatDuration(sec) {
   return `${m}:${rem < 10 ? '0' : ''}${rem}`;
 }
 
-function scoreCatalogMatch(localTrack, candidate) {
+function resolveDisplayMeta(track, enrichment, cleanFilenameEnabled) {
+  const cleaned = cleanFilenameEnabled !== false ? cleanLocalFileName(track.fileName) : { title: '', artist: '' };
+  const rawArtist = track.artist && track.artist !== '未知歌手' && !/^<unknown>$/i.test(track.artist)
+    ? track.artist
+    : cleaned.artist || '未知歌手';
+  const rawTitle = track.title || cleaned.title || '本地音频';
+  const rawAlbum = track.album && !/^<unknown>$/i.test(track.album) ? track.album : track.folder || '本机音频';
+
+  const title = (enrichment && enrichment.title) || rawTitle;
+  const artist = (enrichment && enrichment.artist) || rawArtist;
+  const album = (enrichment && enrichment.album) || rawAlbum;
+  const coverUrl = (enrichment && enrichment.coverUrl) || '';
+  const hasMatch = Boolean(enrichment && enrichment.hash);
+  return { title, artist, album, coverUrl, hasMatch };
+}
+
+function scoreCatalogMatch(localTrack, candidate, cleanFilenameEnabled) {
   if (!candidate || !candidate.hash) return -999;
-  const srcTitleRaw = String(localTrack.title || '');
+  const meta = resolveDisplayMeta(localTrack, null, cleanFilenameEnabled);
+  const srcTitleRaw = meta.title;
   const srcTitle = normalizeText(srcTitleRaw);
   const candTitleRaw = String(candidate.title || '');
   const candTitle = normalizeText(candTitleRaw);
@@ -81,11 +117,7 @@ function scoreCatalogMatch(localTrack, candidate) {
     }
   }
 
-  const cleanArtist =
-    localTrack.artist && localTrack.artist !== '未知歌手' && !/^<unknown>$/i.test(localTrack.artist)
-      ? localTrack.artist
-      : '';
-  const srcArtists = splitArtistTokens(cleanArtist);
+  const srcArtists = splitArtistTokens(meta.artist === '未知歌手' ? '' : meta.artist);
   const candArtists = splitArtistTokens(candidate.artist);
   if (srcArtists.length > 0 && candArtists.length > 0) {
     let hit = false;
@@ -97,16 +129,16 @@ function scoreCatalogMatch(localTrack, candidate) {
     }
     score += hit ? 34 : -12;
   } else if (srcArtists.length === 0) {
-    score += 12;
+    score += 10;
   }
 
   const srcDur = Number(localTrack.duration || 0);
   const candDur = Number(candidate.duration || 0);
   if (srcDur > 20 && candDur > 20) {
     const diff = Math.abs(srcDur - candDur);
-    if (diff <= 4) score += 18;
+    if (diff <= 4) score += 20;
     else if (diff <= 12) score += 8;
-    else if (diff > 45) score -= 20;
+    else if (diff > 45) score -= 22;
   }
 
   if (VERSION_PENALTY_RE.test(candTitleRaw) && !VERSION_PENALTY_RE.test(srcTitleRaw)) {
@@ -118,50 +150,53 @@ function scoreCatalogMatch(localTrack, candidate) {
   return score;
 }
 
-function pickBestCatalogMatch(localTrack, candidates) {
+function pickBestCatalogMatch(localTrack, candidates, cleanFilenameEnabled) {
   if (!Array.isArray(candidates) || !candidates.length) return null;
   let best = null;
   let bestScore = -999;
   for (const cand of candidates) {
-    const sc = scoreCatalogMatch(localTrack, cand);
+    const sc = scoreCatalogMatch(localTrack, cand, cleanFilenameEnabled);
     if (sc > bestScore) {
       bestScore = sc;
       best = cand;
     }
   }
-  return bestScore >= 40 ? best : null;
+  return bestScore >= 40 ? { song: best, score: bestScore } : null;
 }
 
-function buildLocalPlayableSong(track, enrichment) {
+function buildLocalPlayableSong(track, enrichment, cleanFilenameEnabled, sharedCover) {
   const fmt = String(track.format || 'AUDIO').toUpperCase();
   const isLossless = /^(FLAC|WAV|APE|ALAC|DSD)$/.test(fmt);
-  const cleaned = cleanLocalFileName(track.fileName);
-  const fallbackTitle = track.title || cleaned.title || '本地音频';
-  const fallbackArtist =
-    track.artist && track.artist !== '未知歌手' ? track.artist : cleaned.artist || '未知歌手';
-
+  const meta = resolveDisplayMeta(track, enrichment, cleanFilenameEnabled);
   return {
     id: String(track.id || `local_${track.contentUri}`),
     hash: (enrichment && enrichment.hash) || '',
     mixSongId: (enrichment && enrichment.mixSongId) || undefined,
     albumId: (enrichment && enrichment.albumId) || undefined,
-    title: (enrichment && enrichment.title) || fallbackTitle,
-    artist: (enrichment && enrichment.artist) || fallbackArtist,
-    album: (enrichment && enrichment.album) || track.album || track.folder || '本机音频',
+    title: meta.title,
+    artist: meta.artist,
+    album: meta.album,
     duration: Number(track.duration || (enrichment && enrichment.duration) || 0),
-    coverUrl: (enrichment && enrichment.coverUrl) || '',
-    // CRITICAL: ALWAYS preserve local content:// or file:// URI so ExoPlayer plays local disk file 0ms offline!
+    coverUrl: meta.coverUrl || sharedCover || '',
     resolvedUrl: String(track.contentUri || ''),
     resolvedQuality: isLossless ? 'flac' : '320',
     sourceTag: isLossless ? `本地无损 ${fmt}` : `本地 ${fmt}`,
   };
 }
 
-const pluginDefinition = defineMelunePlugin({
+module.exports = defineMelunePlugin({
   async setup(ctx) {
-    let prefs = await ctx.storage.get(STORAGE_PREFS_KEY, { filterShort: true });
-    if (!prefs || typeof prefs !== 'object') prefs = { filterShort: true };
-    if (typeof prefs.filterShort !== 'boolean') prefs.filterShort = true;
+    let prefs = await ctx.storage.get(STORAGE_PREFS_KEY, {
+      filterShort: true,
+      cleanFilename: true,
+      autoEnrichOnScan: false,
+    });
+    if (!prefs || typeof prefs !== 'object') prefs = {};
+    prefs = {
+      filterShort: typeof prefs.filterShort === 'boolean' ? prefs.filterShort : true,
+      cleanFilename: typeof prefs.cleanFilename === 'boolean' ? prefs.cleanFilename : true,
+      autoEnrichOnScan: Boolean(prefs.autoEnrichOnScan),
+    };
 
     let enrichMap = await ctx.storage.get(STORAGE_ENRICH_MAP_KEY, {});
     if (!enrichMap || typeof enrichMap !== 'object' || Array.isArray(enrichMap)) enrichMap = {};
@@ -172,9 +207,20 @@ const pluginDefinition = defineMelunePlugin({
     let lastScannedAt = (cachedScan && cachedScan.scannedAt) || '';
 
     let hasPermission = await ctx.media.checkPermission().catch(() => false);
-    let selectedFolder = 'ALL';
+    let mainTab = 'library'; // 'library' | 'identify' | 'settings'
+    let libraryCategory = 'songs'; // 'songs' | 'artists' | 'albums' | 'folders'
+    let libraryStatusFilter = 'all'; // 'all' | 'matched' | 'pending'
+    let activeGroup = null; // { kind: 'artist' | 'album' | 'folder', key: string, title: string } | null
     let searchKeyword = '';
     let visibleLimit = TRACK_LIST_PAGE_SIZE;
+
+    let identifyFilter = 'pending'; // 'pending' | 'matched' | 'low' | 'all'
+    let editingTrackId = '';
+    let manualQuery = '';
+    let manualCandidates = [];
+    let manualSearching = false;
+    let singleBusyId = '';
+
     let scanning = false;
     let enriching = false;
     let stopEnrichRequested = false;
@@ -182,33 +228,214 @@ const pluginDefinition = defineMelunePlugin({
     let enrichTotal = 0;
     let enrichMatched = 0;
     let enrichSeq = 0;
-    let statusMessage = '';
 
-    function getFilteredTracks() {
+    function computeGroupCaches() {
+      const albumCovers = new Map();
+      const artistCovers = new Map();
+      const artistMap = new Map();
+      const albumMap = new Map();
+
+      for (const t of tracks) {
+        const en = enrichMap[t.id];
+        const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
+        if (meta.coverUrl) {
+          if (meta.album && !albumCovers.has(meta.album)) albumCovers.set(meta.album, meta.coverUrl);
+          if (meta.artist && !artistCovers.has(meta.artist)) artistCovers.set(meta.artist, meta.coverUrl);
+        }
+
+        const artistKey = meta.artist || '未知歌手';
+        if (!artistMap.has(artistKey)) {
+          artistMap.set(artistKey, { key: artistKey, title: artistKey, count: 0, coverUrl: '' });
+        }
+        const aGrp = artistMap.get(artistKey);
+        aGrp.count += 1;
+        if (!aGrp.coverUrl && meta.coverUrl) aGrp.coverUrl = meta.coverUrl;
+
+        const albumKey = meta.album || '未知专辑';
+        const albumArtist = artistKey;
+        const compositeAlbumKey = `${albumKey}::${albumArtist}`;
+        if (!albumMap.has(compositeAlbumKey)) {
+          albumMap.set(compositeAlbumKey, {
+            key: albumKey,
+            compositeKey: compositeAlbumKey,
+            title: albumKey,
+            artist: albumArtist,
+            count: 0,
+            coverUrl: '',
+          });
+        }
+        const alGrp = albumMap.get(compositeAlbumKey);
+        alGrp.count += 1;
+        if (!alGrp.coverUrl && meta.coverUrl) alGrp.coverUrl = meta.coverUrl;
+      }
+
+      const artists = Array.from(artistMap.values()).sort((a, b) => b.count - a.count);
+      const albums = Array.from(albumMap.values()).sort((a, b) => b.count - a.count);
+      return { albumCovers, artistCovers, artists, albums };
+    }
+
+    function getSharedCoverForTrack(track, caches) {
+      const en = enrichMap[track.id];
+      const meta = resolveDisplayMeta(track, en, prefs.cleanFilename);
+      return meta.coverUrl || caches.albumCovers.get(meta.album) || caches.artistCovers.get(meta.artist) || '';
+    }
+
+    function getScopedLibraryTracks() {
       const kw = normalizeText(searchKeyword);
       return tracks.filter((t) => {
-        if (selectedFolder !== 'ALL' && t.folder !== selectedFolder) return false;
-        if (!kw) return true;
         const en = enrichMap[t.id];
-        const hay = normalizeText(
-          `${(en && en.title) || t.title} ${(en && en.artist) || t.artist} ${(en && en.album) || t.album} ${t.fileName} ${t.folder}`,
-        );
-        return hay.includes(kw);
+        const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
+        if (activeGroup) {
+          if (activeGroup.kind === 'artist' && meta.artist !== activeGroup.key) return false;
+          if (activeGroup.kind === 'album' && `${meta.album}::${meta.artist}` !== activeGroup.key) return false;
+          if (activeGroup.kind === 'folder' && t.folder !== activeGroup.key) return false;
+        }
+        if (libraryStatusFilter === 'matched' && !meta.hasMatch) return false;
+        if (libraryStatusFilter === 'pending' && meta.hasMatch) return false;
+        if (kw) {
+          const hay = normalizeText(`${meta.title} ${meta.artist} ${meta.album} ${t.fileName} ${t.folder}`);
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
       });
     }
 
-    function countEnriched(list) {
-      let c = 0;
-      for (const t of list) {
-        if (enrichMap[t.id] && enrichMap[t.id].hash) c += 1;
+    function getIdentifyTracks() {
+      return tracks.filter((t) => {
+        const en = enrichMap[t.id];
+        const hasMatch = Boolean(en && en.hash);
+        if (identifyFilter === 'pending') return !hasMatch;
+        if (identifyFilter === 'matched') return hasMatch;
+        if (identifyFilter === 'low') return hasMatch && Number(en.score || 100) < 62;
+        return true;
+      });
+    }
+
+    async function savePrefs(patch) {
+      prefs = { ...prefs, ...patch };
+      await ctx.storage.set(STORAGE_PREFS_KEY, prefs);
+      ctx.ui.refreshPanel();
+    }
+
+    async function recognizeOne(track) {
+      const meta = resolveDisplayMeta(track, null, prefs.cleanFilename);
+      const queryTitle = meta.title;
+      const queryArtist = meta.artist === '未知歌手' ? '' : meta.artist;
+      if (!queryTitle) return null;
+
+      const q = queryArtist ? `${queryTitle} ${queryArtist}` : queryTitle;
+      try {
+        const res = await ctx.kugou.searchSongs(q, 1, 8);
+        let picked = pickBestCatalogMatch(track, (res && res.songs) || [], prefs.cleanFilename);
+        if (!picked && queryArtist) {
+          const retry = await ctx.kugou.searchSongs(queryTitle, 1, 8);
+          picked = pickBestCatalogMatch(track, (retry && retry.songs) || [], prefs.cleanFilename);
+        }
+        if (!picked) return null;
+        const best = picked.song;
+        return {
+          hash: String(best.hash || ''),
+          mixSongId: best.mixSongId || undefined,
+          albumId: best.albumId || undefined,
+          title: String(best.title || queryTitle),
+          artist: String(best.artist || queryArtist || '未知歌手'),
+          album: String(best.album || track.album || ''),
+          coverUrl: String(best.coverUrl || ''),
+          duration: Number(best.duration || track.duration || 0),
+          score: picked.score,
+        };
+      } catch {
+        return null;
       }
-      return c;
+    }
+
+    async function identifySingleTrack(trackId) {
+      const track = tracks.find((t) => t.id === trackId);
+      if (!track || singleBusyId) return;
+      singleBusyId = trackId;
+      ctx.ui.refreshPanel();
+      try {
+        const hit = await recognizeOne(track);
+        if (hit && hit.hash) {
+          enrichMap = { ...enrichMap, [track.id]: hit };
+          await ctx.storage.set(STORAGE_ENRICH_MAP_KEY, enrichMap);
+          ctx.ui.haptic('success');
+          ctx.ui.toast(`已识曲：${hit.title} - ${hit.artist}`);
+        } else {
+          ctx.ui.toast('自动匹配未命中，已为你打开手动纠错搜歌');
+          openManualFix(trackId);
+          return;
+        }
+      } finally {
+        singleBusyId = '';
+        ctx.ui.refreshPanel();
+      }
+    }
+
+    function openManualFix(trackId) {
+      const track = tracks.find((t) => t.id === trackId);
+      if (!track) return;
+      const meta = resolveDisplayMeta(track, enrichMap[track.id], prefs.cleanFilename);
+      editingTrackId = trackId;
+      mainTab = 'identify';
+      manualQuery = meta.artist && meta.artist !== '未知歌手' ? `${meta.title} ${meta.artist}` : meta.title;
+      manualCandidates = [];
+      ctx.ui.refreshPanel();
+      void runManualSearch(manualQuery);
+    }
+
+    async function runManualSearch(query) {
+      const q = String(query || '').trim();
+      manualQuery = q;
+      if (!q) {
+        manualCandidates = [];
+        ctx.ui.refreshPanel();
+        return;
+      }
+      manualSearching = true;
+      ctx.ui.refreshPanel();
+      try {
+        const res = await ctx.kugou.searchSongs(q, 1, 8);
+        manualCandidates = Array.isArray(res && res.songs) ? res.songs.slice(0, 8) : [];
+      } catch {
+        manualCandidates = [];
+        ctx.ui.toast('搜索候选失败，请检查网络');
+      } finally {
+        manualSearching = false;
+        ctx.ui.refreshPanel();
+      }
+    }
+
+    async function bindManualCandidate(candIdx) {
+      const track = tracks.find((t) => t.id === editingTrackId);
+      const cand = manualCandidates[candIdx];
+      if (!track || !cand || !cand.hash) return;
+      enrichMap = {
+        ...enrichMap,
+        [track.id]: {
+          hash: String(cand.hash),
+          mixSongId: cand.mixSongId || undefined,
+          albumId: cand.albumId || undefined,
+          title: String(cand.title || ''),
+          artist: String(cand.artist || '未知歌手'),
+          album: String(cand.album || track.album || ''),
+          coverUrl: String(cand.coverUrl || ''),
+          duration: Number(cand.duration || track.duration || 0),
+          score: 100,
+          manual: true,
+        },
+      };
+      await ctx.storage.set(STORAGE_ENRICH_MAP_KEY, enrichMap);
+      editingTrackId = '';
+      manualCandidates = [];
+      ctx.ui.haptic('success');
+      ctx.ui.toast(`已绑定「${cand.title}」封面与歌词`);
+      ctx.ui.refreshPanel();
     }
 
     async function performScan(autoRequestPermission) {
       if (scanning) return;
       scanning = true;
-      statusMessage = '正在通过系统只读 MediaStore 扫描本机音频…';
       ctx.ui.refreshPanel();
       try {
         hasPermission = await ctx.media.checkPermission();
@@ -216,7 +443,6 @@ const pluginDefinition = defineMelunePlugin({
           hasPermission = await ctx.media.requestPermission();
         }
         if (!hasPermission) {
-          statusMessage = '尚未获得系统只读音频权限，请点击「授权并扫描」或在系统设置中开启音频读取权限';
           ctx.ui.toast('需要授予只读音频权限才能扫描本机音乐', 3000);
           return;
         }
@@ -226,35 +452,29 @@ const pluginDefinition = defineMelunePlugin({
         tracks = Array.isArray(res && res.tracks) ? res.tracks : [];
         folders = Array.isArray(res && res.folders) ? res.folders : [];
         visibleLimit = TRACK_LIST_PAGE_SIZE;
-        if (selectedFolder !== 'ALL' && !folders.some((f) => f.name === selectedFolder)) {
-          selectedFolder = 'ALL';
-        }
         lastScannedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
         await ctx.storage.set(STORAGE_LAST_SCAN_KEY, {
           tracks: tracks.slice(0, 2000),
           folders,
           scannedAt: lastScannedAt,
         });
-        statusMessage = tracks.length
-          ? `扫描完成：共发现 ${tracks.length} 首本机音频（${folders.length} 个目录）`
-          : '未在设备曲库中找到符合条件的音频文件（可在下方关闭「过滤短音频」后重试）';
-        ctx.log('info', statusMessage);
         ctx.ui.haptic(tracks.length > 0 ? 'success' : 'light');
-        ctx.ui.toast(tracks.length ? `已扫描到 ${tracks.length} 首本机音乐` : '未发现本地音频');
+        ctx.ui.toast(tracks.length ? `已发现 ${tracks.length} 首本机音乐` : '未发现符合条件的本地音频');
+        if (prefs.autoEnrichOnScan && tracks.some((t) => !enrichMap[t.id])) {
+          void enrichBatch(false);
+        }
       } catch (err) {
-        statusMessage = (err && err.message) || '扫描本机音频失败';
-        ctx.log('error', statusMessage);
-        ctx.ui.toast(statusMessage, 3000);
+        ctx.ui.toast((err && err.message) || '扫描本机音频失败', 3000);
       } finally {
         scanning = false;
         ctx.ui.refreshPanel();
       }
     }
 
-    async function enrichFilteredTracks(forceAll) {
-      const targetList = getFilteredTracks().filter((t) => forceAll || !enrichMap[t.id]);
+    async function enrichBatch(forceAll) {
+      const targetList = tracks.filter((t) => forceAll || !enrichMap[t.id]);
       if (!targetList.length) {
-        ctx.ui.toast('当前列表曲目均已补全词图');
+        ctx.ui.toast('全部曲目已完成词图匹配');
         return;
       }
       const mySeq = ++enrichSeq;
@@ -263,48 +483,11 @@ const pluginDefinition = defineMelunePlugin({
       enrichDone = 0;
       enrichTotal = targetList.length;
       enrichMatched = 0;
-      statusMessage = `正在 3 路联网识曲补全词图（0 / ${enrichTotal}）…`;
       ctx.ui.refreshPanel();
 
       let cursor = 0;
-      let lastPersistCount = 0;
-      let lastUiFlushAt = Date.now();
-
-      const recognizeOne = async (track) => {
-        const cleaned = cleanLocalFileName(track.fileName);
-        const queryTitle = track.title || cleaned.title;
-        const queryArtist =
-          track.artist && track.artist !== '未知歌手' ? track.artist : cleaned.artist;
-        if (!queryTitle) return null;
-
-        const effectiveLocal = {
-          ...track,
-          title: queryTitle,
-          artist: queryArtist,
-        };
-        const q = queryArtist ? `${queryTitle} ${queryArtist}` : queryTitle;
-        try {
-          const res = await ctx.kugou.searchSongs(q, 1, 8);
-          let best = pickBestCatalogMatch(effectiveLocal, (res && res.songs) || []);
-          if (!best && queryArtist) {
-            const retry = await ctx.kugou.searchSongs(queryTitle, 1, 8);
-            best = pickBestCatalogMatch(effectiveLocal, (retry && retry.songs) || []);
-          }
-          if (!best) return null;
-          return {
-            hash: String(best.hash || ''),
-            mixSongId: best.mixSongId || undefined,
-            albumId: best.albumId || undefined,
-            title: String(best.title || queryTitle),
-            artist: String(best.artist || queryArtist || '未知歌手'),
-            album: String(best.album || track.album || ''),
-            coverUrl: String(best.coverUrl || ''),
-            duration: Number(best.duration || track.duration || 0),
-          };
-        } catch {
-          return null;
-        }
-      };
+      let lastPersistAt = 0;
+      let lastUiAt = Date.now();
 
       const worker = async () => {
         while (!stopEnrichRequested && mySeq === enrichSeq) {
@@ -318,130 +501,507 @@ const pluginDefinition = defineMelunePlugin({
             enrichMatched += 1;
           }
           enrichDone += 1;
-
-          if (enrichDone - lastPersistCount >= 15 || enrichDone === targetList.length) {
-            lastPersistCount = enrichDone;
+          if (enrichDone - lastPersistAt >= 12 || enrichDone === enrichTotal) {
+            lastPersistAt = enrichDone;
             await ctx.storage.set(STORAGE_ENRICH_MAP_KEY, enrichMap);
           }
-
           const now = Date.now();
-          if (now - lastUiFlushAt >= 260 || enrichDone === targetList.length) {
-            lastUiFlushAt = now;
-            statusMessage = `正在 3 路联网识曲补全词图（${enrichDone} / ${enrichTotal}，成功 ${enrichMatched} 首）…`;
+          if (now - lastUiAt >= 280 || enrichDone === enrichTotal) {
+            lastUiAt = now;
             ctx.ui.refreshPanel();
           }
         }
       };
 
-      try {
-        const count = Math.min(ENRICH_CONCURRENCY, Math.max(1, targetList.length));
-        await Promise.all(Array.from({ length: count }, () => worker()));
-        if (mySeq !== enrichSeq) return;
-        await ctx.storage.set(STORAGE_ENRICH_MAP_KEY, enrichMap);
-        statusMessage = stopEnrichRequested
-          ? `已停止识曲：已补全 ${enrichMatched} 首高清封面与逐字歌词`
-          : `识曲完成：成功补全 ${enrichMatched} / ${enrichTotal} 首高清封面与 KRC 歌词`;
-        ctx.log('info', statusMessage);
-        ctx.ui.haptic(enrichMatched > 0 ? 'success' : 'light');
-        ctx.ui.toast(statusMessage, 3000);
-      } finally {
-        if (mySeq === enrichSeq) {
-          enriching = false;
-          ctx.ui.refreshPanel();
-        }
+      const workers = Math.min(ENRICH_CONCURRENCY, Math.max(1, targetList.length));
+      await Promise.all(Array.from({ length: workers }, () => worker()));
+      if (mySeq !== enrichSeq) return;
+
+      enrichMap = { ...enrichMap };
+      await ctx.storage.set(STORAGE_ENRICH_MAP_KEY, enrichMap);
+      enriching = false;
+      ctx.ui.haptic(enrichMatched > 0 ? 'success' : 'light');
+      ctx.ui.toast(
+        stopEnrichRequested
+          ? `已暂停识曲：新补全 ${enrichMatched} 首`
+          : `识曲完成：成功补全 ${enrichMatched} / ${enrichTotal} 首`,
+        2600,
+      );
+      ctx.ui.refreshPanel();
+    }
+
+    async function playListFrom(list, index = 0) {
+      if (!list.length) {
+        ctx.ui.toast('当前分类暂无可播放曲目');
+        return;
       }
+      const caches = computeGroupCaches();
+      const queue = list.map((t) => buildLocalPlayableSong(t, enrichMap[t.id], prefs.cleanFilename, getSharedCoverForTrack(t, caches)));
+      await ctx.player.playTracks(queue, Math.max(0, Math.min(queue.length - 1, index)));
     }
 
     ctx.registerPanel({
       getBadge() {
-        if (enriching) {
-          return { text: `识曲 ${enrichDone}/${enrichTotal}`, tone: 'accent' };
-        }
-        if (tracks.length > 0) {
-          return { text: `${tracks.length} 首`, tone: 'accent' };
-        }
-        return null;
+        if (enriching) return { text: `识曲 ${enrichDone}/${enrichTotal}`, tone: 'accent' };
+        if (tracks.length > 0) return { text: `${tracks.length} 首本地`, tone: 'success' };
+        return hasPermission ? { text: '点击扫描', tone: 'muted' } : { text: '待授权', tone: 'warning' };
       },
+
       render() {
-        const filtered = getFilteredTracks();
-        const totalEnriched = countEnriched(tracks);
-        const filteredUnenriched = filtered.filter((t) => !enrichMap[t.id]).length;
-        const currentTrack = ctx.player.getCurrentTrack();
-        const currentId = currentTrack && currentTrack.id;
+        const curTrack = ctx.player.getCurrentTrack();
+        const curId = curTrack ? String(curTrack.id || '') : '';
+        let identifiedCount = 0;
+        let lowConfCount = 0;
+        for (const t of tracks) {
+          const en = enrichMap[t.id];
+          if (en && en.hash) {
+            identifiedCount += 1;
+            if (Number(en.score || 100) < 62) lowConfCount += 1;
+          }
+        }
+        const pendingCount = Math.max(0, tracks.length - identifiedCount);
+
+        if (!hasPermission && !tracks.length) {
+          return {
+            subtitle: '本地离线无损直放 · 智能识曲补全词图',
+            sections: [
+              {
+                blocks: [
+                  {
+                    type: 'hero-banner',
+                    title: '开启本机音乐库',
+                    subtitle: '通过系统只读媒体库索引本机 FLAC / MP3 / WAV 音频，绝不改动设备原始文件。',
+                    badge: '只读安全',
+                    tone: 'indigo',
+                    primaryAction: {
+                      label: scanning ? '正在申请并扫描…' : '授权读取音频并扫描',
+                      action: 'scanNow',
+                      loading: scanning,
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
 
         const sections = [
           {
-            title: '本机音频概览',
             blocks: [
               {
-                type: 'hero-stat',
-                label: hasPermission ? '系统只读 MediaStore 本地曲库' : '等待授予只读音频读取权限',
-                value: String(tracks.length),
-                unit: '首本地曲目',
-                sub:
-                  statusMessage ||
-                  (lastScannedAt
-                    ? `上次扫描：${lastScannedAt} · 已补全词图 ${totalEnriched} 首`
-                    : '仅只读扫描本机音频目录，播放时 100% 离线直放本地原文件'),
-                badge: totalEnriched > 0 ? `已识曲 ${totalEnriched}` : hasPermission ? '已授权' : '未授权',
-              },
-              {
-                type: 'button-row',
-                buttons: [
-                  {
-                    id: 'scan_local',
-                    label: scanning
-                      ? '扫描中…'
-                      : hasPermission
-                        ? tracks.length
-                          ? '重新扫描本机'
-                          : '立即扫描本机'
-                        : '授权并扫描本机',
-                    action: 'scan_local',
-                    variant: 'primary',
-                    loading: scanning,
-                    disabled: scanning || enriching,
-                  },
-                  {
-                    id: 'enrich_missing',
-                    label: enriching
-                      ? `识曲中 ${enrichDone}/${enrichTotal}…`
-                      : filteredUnenriched > 0
-                        ? `联网补全词图 (${filteredUnenriched})`
-                        : '全部已补全词图',
-                    action: 'enrich_missing',
-                    variant: 'secondary',
-                    loading: enriching,
-                    disabled: scanning || enriching || !filtered.length || filteredUnenriched === 0,
-                  },
+                type: 'segmented',
+                id: 'mainTab',
+                value: mainTab,
+                action: 'switchMainTab',
+                options: [
+                  { id: 'library', label: '曲库', badge: tracks.length ? String(tracks.length) : undefined },
+                  { id: 'identify', label: '识曲', badge: pendingCount ? String(pendingCount) : undefined },
+                  { id: 'settings', label: '设置' },
                 ],
               },
             ],
           },
         ];
 
-        if (enriching) {
+        const caches = computeGroupCaches();
+
+        if (mainTab === 'library') {
+          if (activeGroup) {
+            const scoped = getScopedLibraryTracks();
+            const groupCover = scoped.length ? getSharedCoverForTrack(scoped[0], caches) : '';
+            sections.push({
+              blocks: [
+                {
+                  type: 'hero-banner',
+                  title: activeGroup.title,
+                  subtitle: `${activeGroup.kind === 'artist' ? '歌手' : activeGroup.kind === 'album' ? '专辑' : '目录'} · ${scoped.length} 首本地曲目`,
+                  badge: activeGroup.kind === 'folder' ? '目录' : '合集',
+                  tone: 'accent',
+                  primaryAction: { label: '播放此合集', action: 'playFiltered', disabled: !scoped.length },
+                  secondaryAction: { label: '返回全部类别', action: 'clearActiveGroup' },
+                },
+              ],
+            });
+            sections.push({
+              blocks: [
+                {
+                  type: 'track-list',
+                  emptyText: groupCover ? '暂无匹配曲目' : '该分类下暂无歌曲',
+                  items: scoped.slice(0, visibleLimit).map((t, idx) => {
+                    const en = enrichMap[t.id];
+                    const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
+                    return {
+                      id: t.id,
+                      title: meta.title,
+                      artist: meta.artist,
+                      album: t.format || '',
+                      coverUrl: getSharedCoverForTrack(t, caches),
+                      badge: meta.hasMatch ? '已识曲' : '原标',
+                      badgeTone: meta.hasMatch ? 'success' : 'muted',
+                      durationText: formatDuration(t.duration),
+                      active: curId === t.id,
+                      action: 'playFilteredAt',
+                      payload: { index: idx },
+                      secondaryAction: {
+                        label: singleBusyId === t.id ? '匹配中' : meta.hasMatch ? '纠错' : '识曲',
+                        icon: meta.hasMatch ? 'search' : 'wand',
+                        action: meta.hasMatch ? 'openManualFix' : 'identifySingle',
+                        payload: { trackId: t.id },
+                      },
+                    };
+                  }),
+                },
+              ],
+            });
+          } else {
+            sections.push({
+              blocks: [
+                {
+                  type: 'hero-banner',
+                  title: '本机无损曲库',
+                  subtitle: lastScannedAt ? `最近扫描 ${lastScannedAt}` : '离线直放本机音源 · 云端同步词图',
+                  badge: tracks.length ? `${identifiedCount}/${tracks.length} 已识曲` : '待扫描',
+                  tone: 'indigo',
+                  stats: [
+                    { label: '全部歌曲', value: `${tracks.length}` },
+                    { label: '歌手数', value: `${caches.artists.length}` },
+                    { label: '专辑数', value: `${caches.albums.length}` },
+                  ],
+                  primaryAction: { label: '播放全部', action: 'playFiltered', disabled: !tracks.length },
+                  secondaryAction: { label: scanning ? '扫描中…' : '扫描本机', action: 'scanNow', loading: scanning },
+                },
+              ],
+            });
+
+            sections.push({
+              blocks: [
+                {
+                  type: 'filter-chips',
+                  items: [
+                    { id: 'cat-songs', label: '全部歌曲', count: tracks.length, active: libraryCategory === 'songs', action: 'setCategory', payload: { category: 'songs' } },
+                    { id: 'cat-artists', label: '按歌手', count: caches.artists.length, active: libraryCategory === 'artists', action: 'setCategory', payload: { category: 'artists' } },
+                    { id: 'cat-albums', label: '按专辑', count: caches.albums.length, active: libraryCategory === 'albums', action: 'setCategory', payload: { category: 'albums' } },
+                    { id: 'cat-folders', label: '按文件夹', count: folders.length, active: libraryCategory === 'folders', action: 'setCategory', payload: { category: 'folders' } },
+                  ],
+                },
+                {
+                  type: 'search-bar',
+                  id: 'libSearch',
+                  placeholder: libraryCategory === 'artists' ? '筛选歌手…' : libraryCategory === 'albums' ? '筛选专辑…' : '搜歌名、歌手或目录…',
+                  value: searchKeyword,
+                  submitLabel: '筛选',
+                  action: 'setSearchKeyword',
+                  clearAction: 'setSearchKeyword',
+                },
+              ],
+            });
+
+            if (libraryCategory === 'songs') {
+              const filtered = getScopedLibraryTracks();
+              const shown = filtered.slice(0, visibleLimit);
+              sections.push({
+                blocks: [
+                  {
+                    type: 'filter-chips',
+                    items: [
+                      { id: 'st-all', label: '全部状态', active: libraryStatusFilter === 'all', action: 'setLibStatus', payload: { status: 'all' } },
+                      { id: 'st-matched', label: '已配齐词图', count: identifiedCount, active: libraryStatusFilter === 'matched', action: 'setLibStatus', payload: { status: 'matched' } },
+                      { id: 'st-pending', label: '待识曲', count: pendingCount, active: libraryStatusFilter === 'pending', action: 'setLibStatus', payload: { status: 'pending' } },
+                    ],
+                  },
+                  {
+                    type: 'track-list',
+                    emptyText: tracks.length ? '未找到匹配当前筛选的歌曲' : '点击上方「扫描本机」发现本地音频',
+                    items: shown.map((t, idx) => {
+                      const en = enrichMap[t.id];
+                      const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
+                      return {
+                        id: t.id,
+                        title: meta.title,
+                        artist: meta.artist,
+                        album: meta.album,
+                        coverUrl: getSharedCoverForTrack(t, caches),
+                        badge: meta.hasMatch ? t.format || '已识曲' : '待识曲',
+                        badgeTone: meta.hasMatch ? 'success' : 'warning',
+                        durationText: formatDuration(t.duration),
+                        active: curId === t.id,
+                        action: 'playFilteredAt',
+                        payload: { index: idx },
+                        secondaryAction: {
+                          label: singleBusyId === t.id ? '识别中' : meta.hasMatch ? '重配' : '识曲',
+                          icon: meta.hasMatch ? 'refresh' : 'wand',
+                          action: meta.hasMatch ? 'openManualFix' : 'identifySingle',
+                          payload: { trackId: t.id },
+                        },
+                      };
+                    }),
+                  },
+                  ...(filtered.length > shown.length
+                    ? [
+                        {
+                          type: 'button-row',
+                          buttons: [
+                            {
+                              id: 'more',
+                              label: `加载更多曲目（剩余 ${filtered.length - shown.length} 首）`,
+                              action: 'showMoreTracks',
+                              variant: 'secondary',
+                            },
+                          ],
+                        },
+                      ]
+                    : []),
+                ],
+              });
+            } else if (libraryCategory === 'artists') {
+              const kw = normalizeText(searchKeyword);
+              const artistItems = caches.artists.filter((a) => !kw || normalizeText(a.title).includes(kw)).slice(0, 60);
+              sections.push({
+                blocks: [
+                  {
+                    type: 'media-grid',
+                    columns: 3,
+                    circle: true,
+                    emptyText: '暂无本机歌手分组',
+                    items: artistItems.map((a) => ({
+                      id: a.key,
+                      title: a.title,
+                      subtitle: `${a.count} 首`,
+                      coverUrl: a.coverUrl,
+                      placeholderColor: hashColor(a.title),
+                      action: 'openGroup',
+                      payload: { kind: 'artist', key: a.key, title: a.title },
+                    })),
+                  },
+                ],
+              });
+            } else if (libraryCategory === 'albums') {
+              const kw = normalizeText(searchKeyword);
+              const albumItems = caches.albums
+                .filter((al) => !kw || normalizeText(`${al.title} ${al.artist}`).includes(kw))
+                .slice(0, 60);
+              sections.push({
+                blocks: [
+                  {
+                    type: 'media-grid',
+                    columns: 2,
+                    circle: false,
+                    emptyText: '暂无本机专辑分组',
+                    items: albumItems.map((al) => ({
+                      id: al.compositeKey,
+                      title: al.title,
+                      subtitle: al.artist,
+                      badge: `${al.count} 首`,
+                      coverUrl: al.coverUrl,
+                      placeholderColor: hashColor(al.title),
+                      action: 'openGroup',
+                      payload: { kind: 'album', key: al.compositeKey, title: al.title },
+                    })),
+                  },
+                ],
+              });
+            } else {
+              const kw = normalizeText(searchKeyword);
+              const folderItems = folders.filter((f) => !kw || normalizeText(f.name).includes(kw));
+              sections.push({
+                blocks: [
+                  {
+                    type: 'media-grid',
+                    columns: 2,
+                    circle: false,
+                    emptyText: '暂无音乐文件夹',
+                    items: folderItems.map((f) => {
+                      const firstInFolder = tracks.find((t) => t.folder === f.name);
+                      return {
+                        id: f.name,
+                        title: f.name,
+                        subtitle: `${f.count} 首本地音频`,
+                        badge: `${f.count} 首`,
+                        coverUrl: firstInFolder ? getSharedCoverForTrack(firstInFolder, caches) : '',
+                        placeholderColor: hashColor(f.name),
+                        action: 'openGroup',
+                        payload: { kind: 'folder', key: f.name, title: f.name },
+                      };
+                    }),
+                  },
+                ],
+              });
+            }
+          }
+        } else if (mainTab === 'identify') {
+          const editingTrack = editingTrackId ? tracks.find((t) => t.id === editingTrackId) : null;
+          if (editingTrack) {
+            const localDur = Number(editingTrack.duration || 0);
+            sections.push({
+              title: '单曲精准纠错工作台',
+              blocks: [
+                {
+                  type: 'hero-banner',
+                  title: editingTrack.fileName || editingTrack.title,
+                  subtitle: `本地时长 ${formatDuration(localDur)} · ${editingTrack.folder || '本机目录'}`,
+                  badge: enrichMap[editingTrack.id] ? '已有绑定' : '待匹配',
+                  tone: 'rose',
+                  primaryAction: { label: '返回识曲列表', action: 'closeManualFix' },
+                  secondaryAction: enrichMap[editingTrack.id]
+                    ? { label: '清除并还原原标', action: 'clearSingleEnrich', payload: { trackId: editingTrack.id } }
+                    : undefined,
+                },
+                {
+                  type: 'search-bar',
+                  id: 'manualQuery',
+                  placeholder: '输入更准确的 歌名 - 歌手 搜曲库…',
+                  value: manualQuery,
+                  submitLabel: manualSearching ? '搜索中' : '搜候选',
+                  action: 'runManualSearch',
+                  clearAction: 'runManualSearch',
+                },
+                {
+                  type: 'track-list',
+                  title: manualCandidates.length ? '点选最接近的一首即可绑定封面与逐字歌词' : undefined,
+                  emptyText: manualSearching ? '正在检索酷狗曲库候选…' : '暂无候选结果，可尝试简化歌名关键词',
+                  items: manualCandidates.map((cand, cidx) => {
+                    const cDur = Number(cand.duration || 0);
+                    const durDiff = localDur > 0 && cDur > 0 ? Math.abs(localDur - cDur) : 99;
+                    return {
+                      id: `${cand.hash || cidx}`,
+                      title: cand.title || '未知歌曲',
+                      artist: cand.artist || '未知歌手',
+                      album: cand.album || '',
+                      coverUrl: cand.coverUrl || '',
+                      badge: durDiff <= 4 ? '时长吻合' : `${formatDuration(cDur)}`,
+                      badgeTone: durDiff <= 4 ? 'success' : 'muted',
+                      durationText: formatDuration(cDur),
+                      action: 'bindManualCandidate',
+                      payload: { index: cidx },
+                    };
+                  }),
+                },
+              ],
+            });
+          } else {
+            sections.push({
+              blocks: [
+                {
+                  type: 'hero-banner',
+                  title: '本地识曲引擎',
+                  subtitle: enriching
+                    ? `正在 3 路并发联网识曲，已补全 ${enrichMatched} 首`
+                    : `${pendingCount} 首待补全词图 · ${identifiedCount} 首已就绪`,
+                  badge: enriching ? '识别中' : pendingCount === 0 && tracks.length ? '已全部识别' : '待识曲',
+                  tone: 'indigo',
+                  primaryAction: enriching
+                    ? { label: '暂停识曲', action: 'stopEnrich', allowWhileBusy: true }
+                    : { label: `一键识曲待补全 (${pendingCount})`, action: 'enrichPending', disabled: !pendingCount },
+                  secondaryAction: !enriching && tracks.length
+                    ? { label: '全部重匹配', action: 'enrichForce' }
+                    : undefined,
+                },
+              ],
+            });
+
+            if (enriching) {
+              sections.push({
+                blocks: [
+                  {
+                    type: 'progress',
+                    label: '正在识别高清封面与逐字歌词',
+                    current: enrichDone,
+                    total: enrichTotal,
+                    detail: `本轮已新匹配 ${enrichMatched} 首`,
+                  },
+                ],
+              });
+            }
+
+            const list = getIdentifyTracks();
+            sections.push({
+              blocks: [
+                {
+                  type: 'filter-chips',
+                  items: [
+                    { id: 'id-pending', label: '待识曲', count: pendingCount, active: identifyFilter === 'pending', action: 'setIdentifyFilter', payload: { filter: 'pending' } },
+                    { id: 'id-matched', label: '已识曲', count: identifiedCount, active: identifyFilter === 'matched', action: 'setIdentifyFilter', payload: { filter: 'matched' } },
+                    { id: 'id-low', label: '待核对(低置信)', count: lowConfCount, active: identifyFilter === 'low', action: 'setIdentifyFilter', payload: { filter: 'low' } },
+                    { id: 'id-all', label: '全部', count: tracks.length, active: identifyFilter === 'all', action: 'setIdentifyFilter', payload: { filter: 'all' } },
+                  ],
+                },
+                {
+                  type: 'track-list',
+                  emptyText: identifyFilter === 'pending' ? '太棒了，本地歌曲均已补齐词图！' : '该分类下暂无歌曲',
+                  items: list.slice(0, 50).map((t) => {
+                    const en = enrichMap[t.id];
+                    const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
+                    const isLow = meta.hasMatch && Number(en.score || 100) < 62;
+                    return {
+                      id: t.id,
+                      title: meta.title,
+                      artist: meta.artist,
+                      album: t.fileName || '',
+                      coverUrl: getSharedCoverForTrack(t, caches),
+                      badge: !meta.hasMatch ? '待识别' : isLow ? '低置信' : '已匹配',
+                      badgeTone: !meta.hasMatch ? 'warning' : isLow ? 'accent' : 'success',
+                      durationText: formatDuration(t.duration),
+                      action: 'openManualFix',
+                      payload: { trackId: t.id },
+                      secondaryAction: {
+                        label: singleBusyId === t.id ? '识别中' : meta.hasMatch ? '手动纠错' : '自动识曲',
+                        icon: meta.hasMatch ? 'search' : 'wand',
+                        action: meta.hasMatch ? 'openManualFix' : 'identifySingle',
+                        payload: { trackId: t.id },
+                      },
+                    };
+                  }),
+                },
+              ],
+            });
+          }
+        } else {
           sections.push({
-            title: '联网识曲补全中',
+            title: '扫描与清洗规则',
             blocks: [
               {
-                type: 'progress',
-                label: '正在匹配高清专辑封面与 KRC 逐字歌词',
-                current: enrichDone,
-                total: Math.max(enrichTotal, 1),
-                detail: `已补全 ${enrichMatched} 首 · 播放时仍 100% 直放本机原文件`,
-                tone: 'accent',
+                type: 'toggle',
+                id: 'filterShort',
+                label: '跳过 15 秒以下短音频',
+                sub: '自动隐藏系统通知音、铃声及语音切片',
+                value: prefs.filterShort,
+                action: 'toggleFilterShort',
+              },
+              {
+                type: 'toggle',
+                id: 'cleanFilename',
+                label: '智能清洗文件名音质/序号标识',
+                sub: '自动去除“01.”与“[FLAC] [Hi-Res]”后缀，提升识曲命中率',
+                value: prefs.cleanFilename,
+                action: 'toggleCleanFilename',
+              },
+              {
+                type: 'toggle',
+                id: 'autoEnrich',
+                label: '扫出新歌后自动排队识曲',
+                sub: '每次重新扫描本机目录后自动为未匹配曲目补全词图',
+                value: prefs.autoEnrichOnScan,
+                action: 'toggleAutoEnrich',
+              },
+            ],
+          });
+          sections.push({
+            title: '索引缓存与隐私声明',
+            blocks: [
+              {
+                type: 'notice',
+                tone: 'info',
+                text: '只读安全承诺：所有音频播放 100% 直连设备本地文件播放（零流量、零上传），仅使用公开歌名检索封面与歌词索引。',
               },
               {
                 type: 'button-row',
                 buttons: [
                   {
-                    id: 'stop_enrich',
-                    label: stopEnrichRequested ? '正在停止…' : '停止并保留已补全',
-                    action: 'stop_enrich',
+                    id: 'clearEnrich',
+                    label: `重置词图索引 (${identifiedCount})`,
+                    action: 'clearEnrichCache',
                     variant: 'danger',
-                    disabled: stopEnrichRequested,
-                    allowWhileBusy: true,
+                    disabled: identifiedCount === 0,
                   },
                 ],
               },
@@ -449,237 +1009,144 @@ const pluginDefinition = defineMelunePlugin({
           });
         }
 
-        if (tracks.length > 0) {
-          const filterBlocks = [];
-          if (folders.length > 0) {
-            filterBlocks.push({
-              type: 'badge-list',
-              title: '按目录筛选',
-              items: [
-                {
-                  label: `全部 (${tracks.length})`,
-                  active: selectedFolder === 'ALL',
-                  action: 'select_folder',
-                  payload: { folder: 'ALL' },
-                },
-                ...folders.slice(0, 12).map((f) => ({
-                  label: `${f.name} (${f.count})`,
-                  active: selectedFolder === f.name,
-                  action: 'select_folder',
-                  payload: { folder: f.name },
-                })),
-              ],
-            });
-          }
-
-          filterBlocks.push(
-            {
-              type: 'text-input',
-              id: 'local_search',
-              label: '快速筛选本地曲目',
-              placeholder: '输入歌名、歌手、专辑或文件名筛选…',
-              value: searchKeyword,
-              submitLabel: '筛选',
-              action: 'set_search',
-              clearable: true,
-            },
-            {
-              type: 'button-row',
-              buttons: [
-                {
-                  id: 'play_all_filtered',
-                  label: `播放当前筛选全部 (${filtered.length})`,
-                  action: 'play_all_filtered',
-                  variant: 'primary',
-                  disabled: filtered.length === 0,
-                },
-              ],
-            },
-          );
-
-          const visibleTracks = filtered.slice(0, visibleLimit);
-          filterBlocks.push({
-            type: 'track-list',
-            title:
-              filtered.length > visibleTracks.length
-                ? `显示前 ${visibleTracks.length} / ${filtered.length} 首（轻点单曲 0ms 离线直播）`
-                : `共 ${filtered.length} 首（轻点单曲 0ms 离线直播）`,
-            emptyText: '当前筛选条件下暂无本地曲目',
-            items: visibleTracks.map((t) => {
-              const en = enrichMap[t.id];
-              const song = buildLocalPlayableSong(t, en);
-              return {
-                id: t.id,
-                title: song.title,
-                artist: song.artist,
-                album: song.album,
-                coverUrl: song.coverUrl || undefined,
-                badge: en && en.hash ? `${t.format || 'LOCAL'} · 词图` : t.format || 'LOCAL',
-                durationText: formatDuration(song.duration),
-                active: Boolean(currentId && currentId === song.id),
-                action: 'play_track',
-                payload: { id: t.id },
-              };
-            }),
-          });
-
-          if (filtered.length > visibleTracks.length) {
-            filterBlocks.push({
-              type: 'button-row',
-              buttons: [
-                {
-                  id: 'load_more',
-                  label: `加载更多（剩余 ${filtered.length - visibleTracks.length} 首）`,
-                  action: 'load_more',
-                  variant: 'secondary',
-                },
-              ],
-            });
-          }
-
-          sections.push({
-            title: '本地曲库',
-            blocks: filterBlocks,
-          });
-        }
-
-        sections.push({
-          title: '扫描偏好与数据管理',
-          blocks: [
-            {
-              type: 'toggle',
-              id: 'filter_short',
-              label: '过滤 15 秒以下短音频',
-              sub: '自动排除系统提示音、通话录音与微信短语音，保持曲库整洁',
-              value: Boolean(prefs.filterShort),
-              action: 'toggle_filter_short',
-            },
-            {
-              type: 'collapsible',
-              id: 'advanced_local',
-              title: '高级选项',
-              summary: totalEnriched > 0 ? `缓存 ${totalEnriched} 首` : '展开',
-              defaultOpen: false,
-              blocks: [
-                {
-                  type: 'notice',
-                  text: '本插件仅使用 Android 只读 MediaStore 权限，不会修改、重命名或删除你的任何本地音频文件；词图匹配结果保存在插件隔离沙盒内。',
-                },
-                {
-                  type: 'button-row',
-                  buttons: [
-                    {
-                      id: 're_enrich_all',
-                      label: '重新识曲全部',
-                      action: 're_enrich_all',
-                      variant: 'secondary',
-                      disabled: enriching || !tracks.length,
-                    },
-                    {
-                      id: 'clear_enrich',
-                      label: '清除词图缓存',
-                      action: 'clear_enrich',
-                      variant: 'danger',
-                      disabled: enriching || totalEnriched === 0,
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        });
-
-        return {
-          subtitle: '只读 MediaStore 本地扫描 · 0ms 离线直放 · 联网补全高清封面与逐字歌词',
-          sections,
-        };
+        return { sections };
       },
 
       async onAction(action, payload) {
-        if (action === 'scan_local') {
-          await performScan(true);
-          return;
-        }
-        if (action === 'enrich_missing') {
-          void enrichFilteredTracks(false);
-          return;
-        }
-        if (action === 're_enrich_all') {
-          void enrichFilteredTracks(true);
-          return;
-        }
-        if (action === 'stop_enrich') {
-          stopEnrichRequested = true;
-          ctx.ui.toast('正在停止并保存已补全结果…');
+        if (action === 'switchMainTab') {
+          mainTab = String((payload && payload.value) || 'library');
+          editingTrackId = '';
           ctx.ui.refreshPanel();
           return;
         }
-        if (action === 'select_folder') {
-          selectedFolder = String((payload && payload.folder) || 'ALL');
+        if (action === 'scanNow') {
+          await performScan(true);
+          return;
+        }
+        if (action === 'setCategory') {
+          libraryCategory = String((payload && payload.category) || 'songs');
+          activeGroup = null;
+          searchKeyword = '';
           visibleLimit = TRACK_LIST_PAGE_SIZE;
           ctx.ui.refreshPanel();
           return;
         }
-        if (action === 'set_search') {
+        if (action === 'setLibStatus') {
+          libraryStatusFilter = String((payload && payload.status) || 'all');
+          visibleLimit = TRACK_LIST_PAGE_SIZE;
+          ctx.ui.refreshPanel();
+          return;
+        }
+        if (action === 'setSearchKeyword') {
           searchKeyword = String((payload && payload.value) || '').trim();
           visibleLimit = TRACK_LIST_PAGE_SIZE;
           ctx.ui.refreshPanel();
           return;
         }
-        if (action === 'load_more') {
+        if (action === 'openGroup') {
+          activeGroup = {
+            kind: String((payload && payload.kind) || 'artist'),
+            key: String((payload && payload.key) || ''),
+            title: String((payload && payload.title) || ''),
+          };
+          searchKeyword = '';
+          visibleLimit = TRACK_LIST_PAGE_SIZE;
+          ctx.ui.refreshPanel();
+          return;
+        }
+        if (action === 'clearActiveGroup') {
+          activeGroup = null;
+          ctx.ui.refreshPanel();
+          return;
+        }
+        if (action === 'playFiltered') {
+          await playListFrom(getScopedLibraryTracks(), 0);
+          return;
+        }
+        if (action === 'playFilteredAt') {
+          await playListFrom(getScopedLibraryTracks(), Number((payload && payload.index) || 0));
+          return;
+        }
+        if (action === 'showMoreTracks') {
           visibleLimit += TRACK_LIST_PAGE_SIZE;
           ctx.ui.refreshPanel();
           return;
         }
-        if (action === 'play_track') {
-          const id = String((payload && payload.id) || '');
-          const filtered = getFilteredTracks();
-          const startIdx = filtered.findIndex((t) => t.id === id);
-          if (startIdx < 0) return;
-          const queue = filtered.map((t) => buildLocalPlayableSong(t, enrichMap[t.id]));
-          await ctx.player.playTracks(queue, startIdx);
-          ctx.ui.haptic('success');
+        if (action === 'setIdentifyFilter') {
+          identifyFilter = String((payload && payload.filter) || 'pending');
           ctx.ui.refreshPanel();
           return;
         }
-        if (action === 'play_all_filtered') {
-          const filtered = getFilteredTracks();
-          if (!filtered.length) return;
-          const queue = filtered.map((t) => buildLocalPlayableSong(t, enrichMap[t.id]));
-          await ctx.player.playTracks(queue, 0);
-          ctx.ui.haptic('success');
-          ctx.ui.toast(`已开始离线播放 ${queue.length} 首本机音乐`);
+        if (action === 'identifySingle') {
+          await identifySingleTrack(String((payload && payload.trackId) || ''));
+          return;
+        }
+        if (action === 'openManualFix') {
+          openManualFix(String((payload && payload.trackId) || ''));
+          return;
+        }
+        if (action === 'closeManualFix') {
+          editingTrackId = '';
+          manualCandidates = [];
           ctx.ui.refreshPanel();
           return;
         }
-        if (action === 'toggle_filter_short') {
-          prefs = { ...prefs, filterShort: Boolean(payload && payload.value) };
-          await ctx.storage.set(STORAGE_PREFS_KEY, prefs);
-          ctx.ui.toast(prefs.filterShort ? '已开启：过滤 15 秒以下短音频' : '已关闭短音频过滤，重新扫描生效');
+        if (action === 'runManualSearch') {
+          await runManualSearch((payload && payload.value) || '');
+          return;
+        }
+        if (action === 'bindManualCandidate') {
+          await bindManualCandidate(Number((payload && payload.index) ?? -1));
+          return;
+        }
+        if (action === 'clearSingleEnrich') {
+          const tid = String((payload && payload.trackId) || editingTrackId);
+          if (tid && enrichMap[tid]) {
+            const next = { ...enrichMap };
+            delete next[tid];
+            enrichMap = next;
+            await ctx.storage.set(STORAGE_ENRICH_MAP_KEY, enrichMap);
+            ctx.ui.toast('已还原为本机原始标签');
+          }
+          editingTrackId = '';
           ctx.ui.refreshPanel();
           return;
         }
-        if (action === 'clear_enrich') {
+        if (action === 'enrichPending') {
+          await enrichBatch(false);
+          return;
+        }
+        if (action === 'enrichForce') {
+          await enrichBatch(true);
+          return;
+        }
+        if (action === 'stopEnrich') {
+          stopEnrichRequested = true;
+          enriching = false;
+          ctx.ui.toast('已请求暂停批量识曲');
+          ctx.ui.refreshPanel();
+          return;
+        }
+        if (action === 'toggleFilterShort') {
+          await savePrefs({ filterShort: !prefs.filterShort });
+          ctx.ui.toast(prefs.filterShort ? '已过滤 15 秒内短音频' : '已关闭短音频过滤');
+          return;
+        }
+        if (action === 'toggleCleanFilename') {
+          await savePrefs({ cleanFilename: !prefs.cleanFilename });
+          return;
+        }
+        if (action === 'toggleAutoEnrich') {
+          await savePrefs({ autoEnrichOnScan: !prefs.autoEnrichOnScan });
+          return;
+        }
+        if (action === 'clearEnrichCache') {
           enrichMap = {};
           await ctx.storage.remove(STORAGE_ENRICH_MAP_KEY);
-          statusMessage = '已清除本地词图补全缓存';
-          ctx.ui.toast(statusMessage);
+          ctx.ui.toast('已清空本机识曲索引');
           ctx.ui.refreshPanel();
         }
       },
     });
   },
-  teardown() {
-    // Cleanup handled via enrichSeq invalidation
-  },
 });
-
-pluginDefinition._helpers = {
-  cleanLocalFileName,
-  formatDuration,
-  scoreCatalogMatch,
-  pickBestCatalogMatch,
-  buildLocalPlayableSong,
-};
-
-module.exports = pluginDefinition;

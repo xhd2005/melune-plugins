@@ -1,10 +1,16 @@
-// melune-playlist-import — Official MELUNE Playlist Migration Plugin (melune-ext/v1)
-// Supports NetEase Cloud Music (2-stage full trackIds hydration), QQ Music (dual-channel),
-// shortlink redirects (163cn.tv / c6.y.qq.com), and plain-text track lists.
+// melune-playlist-import v1.1.0 — Official MELUNE Large-Scale Playlist Migration Plugin (melune-ext/v1)
+// Supports up to 2,000 tracks across NetEase Cloud Music (batched trackIds hydration),
+// QQ Music (paginated musicu.fcg + classic + HTML fallback), shortlink redirects, and plain text.
+// Features: 4-way concurrent matcher with adaptive 429 backoff, 25-track persistent checkpoint resume,
+// non-blocking stop, 30-track chunked cloud writes with live progress, retries, and auto-volume split.
 
 const STORAGE_HISTORY_KEY = 'history.v1';
-const MAX_IMPORT_TRACKS = 300;
-const MATCH_CONCURRENCY = 3;
+const STORAGE_CHECKPOINT_KEY = 'checkpoint.v1';
+const MAX_IMPORT_TRACKS = 2000;
+const MATCH_CONCURRENCY = 4;
+const CHECKPOINT_INTERVAL = 25;
+const WRITE_BATCH_SIZE = 30;
+const QQ_PAGE_SIZE = 300;
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const MOBILE_UA =
@@ -12,6 +18,11 @@ const MOBILE_UA =
 
 const VERSION_PENALTY_RE =
   /\b(dj|remix|live|karaoke|instrumental|cover|mashup)\b|伴奏|纯音乐|翻唱|铃声|串烧|慢摇|电音|现场版|吉他版|钢琴版/i;
+const PLAYLIST_CAPACITY_ERROR_RE = /上限|已满|最多|超过|limit|max\s*(?:track|song|size|count)|exceed|full|overflow/i;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms || 0)));
+}
 
 function normalizeText(input) {
   return String(input || '')
@@ -30,6 +41,36 @@ function splitArtistTokens(artist) {
     .filter((s) => s.length >= 1);
 }
 
+function isPlaylistCapacityError(err) {
+  const msg = String((err && (err.message || err.errmsg)) || err || '');
+  return PLAYLIST_CAPACITY_ERROR_RE.test(msg);
+}
+
+function buildSplitPlaylistName(baseName, volumeIndex) {
+  const clean = String(baseName || '导入歌单').trim() || '导入歌单';
+  if (volumeIndex <= 1) return clean.slice(0, 40);
+  const suffix = ` (${volumeIndex})`;
+  return `${clean.slice(0, Math.max(1, 40 - suffix.length))}${suffix}`;
+}
+
+function compactSongForCheckpoint(song) {
+  if (!song || !song.hash) return null;
+  return {
+    id: String(song.id || song.hash),
+    hash: String(song.hash),
+    hash320: song.hash320 || undefined,
+    hashFlac: song.hashFlac || undefined,
+    hashHigh: song.hashHigh || undefined,
+    mixSongId: song.mixSongId || undefined,
+    albumId: song.albumId || undefined,
+    title: String(song.title || ''),
+    artist: String(song.artist || ''),
+    album: String(song.album || ''),
+    duration: Number(song.duration || 0),
+    coverUrl: String(song.coverUrl || ''),
+  };
+}
+
 function parsePlainTextTracks(rawText) {
   const lines = String(rawText || '')
     .replace(/\r\n/g, '\n')
@@ -40,14 +81,12 @@ function parsePlainTextTracks(rawText) {
   for (const rawLine of lines) {
     let line = rawLine.trim();
     if (!line || line.startsWith('#') || /^https?:\/\//i.test(line)) continue;
-    // Strip leading track numbering like "01. ", "1、", "[3] ", "- "
     line = line.replace(/^(?:\[\d+\]|\(?\d{1,4}\)?[.)、\s-]+|[-•·]\s+)/, '').trim();
     if (!line) continue;
 
     let title = '';
     let artist = '';
 
-    // Patterns: "歌名 - 歌手", "歌名 — 歌手", "歌名 / 歌手", "《歌名》 歌手"
     const bookMatch = /^《([^》]+)》\s*(?:[-—/|·]\s*)?(.*)$/.exec(line);
     if (bookMatch) {
       title = bookMatch[1].trim();
@@ -85,7 +124,6 @@ function parseSourceInput(rawInput) {
   const text = String(rawInput || '').trim();
   if (!text) return { kind: 'empty' };
 
-  // Explicit shorthand prefixes: "netease:12345" / "网易云:12345" / "qq:12345"
   const explicitNe = /^(?:netease|wy|wyy|网易云)\s*[:：#]\s*(\d{5,15})$/i.exec(text);
   if (explicitNe) {
     return { kind: 'netease', id: explicitNe[1] };
@@ -95,16 +133,13 @@ function parseSourceInput(rawInput) {
     return { kind: 'qq', id: explicitQq[1] };
   }
 
-  // Extract first HTTP/HTTPS URL if pasted inside share copy
   const urlMatch = /https?:\/\/[^\s"'<>）)】》]+/i.exec(text);
   const url = urlMatch ? urlMatch[0].replace(/[.,;!?，。；！？]+$/, '') : '';
 
   if (url) {
-    // NetEase shortlink
     if (/^https?:\/\/163cn\.tv\/[a-z0-9]+/i.test(url) || /^https?:\/\/163cn\.link\//i.test(url)) {
       return { kind: 'netease-short', url };
     }
-    // NetEase direct playlist URL
     if (/music\.163\.com/i.test(url)) {
       const idMatch =
         /[?&#/]playlist(?:\/|\?[^#]*\bid=)(\d{5,15})/i.exec(url) ||
@@ -115,11 +150,9 @@ function parseSourceInput(rawInput) {
       return { kind: 'netease-short', url };
     }
 
-    // QQ Music shortlink
     if (/^https?:\/\/c6\.y\.qq\.com\//i.test(url) || /^https?:\/\/c\.y\.qq\.com\/base\/fcgi-bin\/u/i.test(url)) {
       return { kind: 'qq-short', url };
     }
-    // QQ Music direct playlist URL
     if (/y\.qq\.com/i.test(url)) {
       const idMatch =
         /\/(?:playlist|playsquare|details)\/(\d{5,15})/i.exec(url) ||
@@ -131,7 +164,6 @@ function parseSourceInput(rawInput) {
     }
   }
 
-  // Multi-line or single-line plain text fallback
   const tracks = parsePlainTextTracks(text);
   if (tracks.length > 0) {
     return { kind: 'text', tracks };
@@ -150,7 +182,6 @@ function scoreCandidate(source, candidate) {
 
   let score = 0;
 
-  // 1. Title similarity
   if (candTitle === srcTitle) {
     score += 52;
   } else if (candTitle.includes(srcTitle) || srcTitle.includes(candTitle)) {
@@ -164,7 +195,6 @@ function scoreCandidate(source, candidate) {
     }
   }
 
-  // 2. Artist similarity
   const srcArtists = splitArtistTokens(source.artist);
   const candArtists = splitArtistTokens(candidate.artist);
   if (srcArtists.length > 0 && candArtists.length > 0) {
@@ -175,16 +205,11 @@ function scoreCandidate(source, candidate) {
         break;
       }
     }
-    if (artistMatched) {
-      score += 34;
-    } else {
-      score -= 10;
-    }
+    score += artistMatched ? 34 : -10;
   } else if (srcArtists.length === 0) {
     score += 10;
   }
 
-  // 3. Duration consistency
   const srcDur = Number(source.durationSec || 0);
   const candDur = Number(candidate.duration || 0);
   if (srcDur > 20 && candDur > 20) {
@@ -194,7 +219,6 @@ function scoreCandidate(source, candidate) {
     else if (diff > 45) score -= 18;
   }
 
-  // 4. Filter out unintended DJ / Remix / Live / Instrumental covers
   const srcWantsAlt = VERSION_PENALTY_RE.test(srcTitleRaw);
   const candIsAlt = VERSION_PENALTY_RE.test(candTitleRaw);
   if (candIsAlt && !srcWantsAlt) {
@@ -288,8 +312,12 @@ const pluginDefinition = defineMelunePlugin({
   async setup(ctx) {
     let history = await ctx.storage.get(STORAGE_HISTORY_KEY, []);
     if (!Array.isArray(history)) history = [];
+    let savedCheckpoint = await ctx.storage.get(STORAGE_CHECKPOINT_KEY, null);
+    if (!savedCheckpoint || !Array.isArray(savedCheckpoint.sourceTracks) || !savedCheckpoint.sourceTracks.length) {
+      savedCheckpoint = null;
+    }
 
-    let rawInput = '';
+    let rawInput = (savedCheckpoint && savedCheckpoint.rawInput) || '';
     let phase = 'idle'; // 'idle' | 'parsing' | 'matching' | 'ready' | 'importing' | 'done' | 'error'
     let statusMessage = '';
     let sourceLabel = '';
@@ -298,11 +326,47 @@ const pluginDefinition = defineMelunePlugin({
     let matchedSongs = [];
     let unmatchedTracks = [];
     let matchedChecked = 0;
+    let fetchDone = 0;
+    let fetchTotal = 0;
+    let writeDone = 0;
+    let writeTotal = 0;
+    let writeTargetLabel = '';
     let stopRequested = false;
     let userPlaylists = [];
     let loadingPlaylists = false;
     let lastImportedSummary = '';
+    let truncatedFromTotal = 0;
     let runSeq = 0;
+
+    async function saveCheckpointSnapshot(checkedCount, hitsArr, missesArr) {
+      if (!sourceTracks.length) return;
+      const snap = {
+        version: 1,
+        rawInput,
+        sourceLabel,
+        playlistName,
+        sourceTracks: sourceTracks.map((t) => ({
+          title: t.title,
+          artist: t.artist || '',
+          durationSec: Number(t.durationSec || 0),
+        })),
+        cursor: Math.min(checkedCount, sourceTracks.length),
+        matchedSongs: hitsArr.map(compactSongForCheckpoint).filter(Boolean),
+        unmatchedTracks: missesArr.map((u) => ({
+          title: u.title,
+          artist: u.artist || '',
+          durationSec: Number(u.durationSec || 0),
+        })),
+        updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      };
+      savedCheckpoint = snap;
+      await ctx.storage.set(STORAGE_CHECKPOINT_KEY, snap);
+    }
+
+    async function clearCheckpointSnapshot() {
+      savedCheckpoint = null;
+      await ctx.storage.remove(STORAGE_CHECKPOINT_KEY);
+    }
 
     async function resolveShortlinkId(url, platform) {
       const res = await ctx.http.request({
@@ -331,7 +395,7 @@ const pluginDefinition = defineMelunePlugin({
       return m ? m[1] : '';
     }
 
-    async function fetchNetEasePlaylist(id) {
+    async function fetchNetEasePlaylist(id, mySeq) {
       const headers = {
         'User-Agent': DESKTOP_UA,
         Referer: 'https://music.163.com/',
@@ -340,14 +404,14 @@ const pluginDefinition = defineMelunePlugin({
       let json = await ctx.http.getJson(
         `https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(id)}&n=1000&s=0`,
         headers,
-        9000,
+        10000,
       );
       let pl = (json && json.playlist) || null;
       if (!pl) {
         json = await ctx.http.getJson(
           `https://music.163.com/api/playlist/detail?id=${encodeURIComponent(id)}`,
           headers,
-          9000,
+          10000,
         );
         pl = (json && (json.playlist || json.result)) || null;
       }
@@ -365,29 +429,37 @@ const pluginDefinition = defineMelunePlugin({
         }
       }
 
-      const trackIds = Array.isArray(pl.trackIds)
-        ? pl.trackIds
-            .map((t) => String((t && t.id) || '').trim())
-            .filter(Boolean)
-            .slice(0, MAX_IMPORT_TRACKS)
+      const allTrackIds = Array.isArray(pl.trackIds)
+        ? pl.trackIds.map((t) => String((t && t.id) || '').trim()).filter(Boolean)
         : [];
+      const totalRaw = Math.max(allTrackIds.length, initialList.length);
+      truncatedFromTotal = totalRaw > MAX_IMPORT_TRACKS ? totalRaw : 0;
+      const trackIds = allTrackIds.slice(0, MAX_IMPORT_TRACKS);
 
-      // Stage 2: Batch hydrate remaining trackIds via /api/v3/song/detail (eliminates 10-track cap!)
       const missingIds = trackIds.filter((tid) => !hydratedById.has(tid));
+      fetchTotal = trackIds.length || initialList.length;
+      fetchDone = Math.min(fetchTotal, hydratedById.size);
+      if (missingIds.length > 0) {
+        sourceLabel = `网易云音乐 · #${id}`;
+        statusMessage = `正在拉取曲目详情 ${fetchDone} / ${fetchTotal}…`;
+        ctx.ui.refreshPanel();
+      }
+
       for (let i = 0; i < missingIds.length; i += 100) {
+        if (stopRequested || mySeq !== runSeq) break;
         const chunk = missingIds.slice(i, i + 100);
         const cParam = JSON.stringify(chunk.map((tid) => ({ id: Number(tid) })));
         let batch = await ctx.http.getJson(
           `https://music.163.com/api/v3/song/detail?c=${encodeURIComponent(cParam)}`,
           headers,
-          9000,
+          10000,
         );
         let songs = (batch && Array.isArray(batch.songs) ? batch.songs : null) || null;
         if (!songs || !songs.length) {
           batch = await ctx.http.getJson(
             `https://music.163.com/api/song/detail?ids=${encodeURIComponent(`[${chunk.join(',')}]`)}`,
             headers,
-            9000,
+            10000,
           );
           songs = (batch && Array.isArray(batch.songs) ? batch.songs : null) || [];
         }
@@ -397,6 +469,9 @@ const pluginDefinition = defineMelunePlugin({
             hydratedById.set(parsed.id, parsed);
           }
         }
+        fetchDone = Math.min(fetchTotal, hydratedById.size);
+        statusMessage = `正在拉取曲目详情 ${fetchDone} / ${fetchTotal}…`;
+        ctx.ui.refreshPanel();
       }
 
       const tracks = [];
@@ -418,7 +493,7 @@ const pluginDefinition = defineMelunePlugin({
       return { name, tracks, label: `网易云音乐 · #${id}` };
     }
 
-    async function fetchQqPlaylist(id) {
+    async function fetchQqPlaylist(id, mySeq) {
       const headers = {
         'User-Agent': DESKTOP_UA,
         Referer: 'https://y.qq.com/',
@@ -426,55 +501,101 @@ const pluginDefinition = defineMelunePlugin({
         Accept: 'application/json, text/plain, */*',
       };
 
-      // Channel 1: Classic JSON endpoint
+      // Channel 1: Classic JSON endpoint (use directly if not truncated)
+      let classicFallback = null;
       const json1 = await ctx.http.getJson(
         `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=${encodeURIComponent(id)}&format=json&inCharset=utf8&outCharset=utf-8`,
         headers,
-        9000,
+        10000,
       );
       const cd1 = json1 && Array.isArray(json1.cdlist) ? json1.cdlist[0] : null;
       if (cd1 && Array.isArray(cd1.songlist) && cd1.songlist.length > 0) {
+        const declaredTotal = Number(cd1.songnum || cd1.total_song_num || cd1.songlist.length) || cd1.songlist.length;
         const tracks = cd1.songlist.map(extractQqTrack).filter(Boolean).slice(0, MAX_IMPORT_TRACKS);
-        if (tracks.length > 0) {
-          return {
-            name: String(cd1.dissname || `QQ 音乐歌单 ${id}`).trim(),
-            tracks,
-            label: `QQ 音乐 · #${id}`,
-          };
+        const resultObj = {
+          name: String(cd1.dissname || `QQ 音乐歌单 ${id}`).trim(),
+          tracks,
+          label: `QQ 音乐 · #${id}`,
+        };
+        if (tracks.length >= Math.min(declaredTotal, MAX_IMPORT_TRACKS)) {
+          truncatedFromTotal = declaredTotal > MAX_IMPORT_TRACKS ? declaredTotal : 0;
+          return resultObj;
         }
+        classicFallback = resultObj;
       }
 
-      // Channel 2: MusicU RPC endpoint
-      const rpcRes = await ctx.http.postJson(
-        'https://u.y.qq.com/cgi-bin/musicu.fcg',
-        {
-          comm: { ct: 24, cv: 0 },
-          req_0: {
-            module: 'srf_diss_info.DissInfoServer',
-            method: 'CgiGetDiss',
-            param: {
-              disstid: Number(id) || 0,
-              dirid: 0,
-              onlysonglist: 0,
-              song_begin: 0,
-              song_num: MAX_IMPORT_TRACKS,
+      // Channel 2: Paginated MusicU RPC (song_begin = 0, 300, 600... up to 2,000!)
+      const pagedTracks = [];
+      const seenKeys = new Set();
+      let dissName = (classicFallback && classicFallback.name) || `QQ 音乐歌单 ${id}`;
+      let totalSongNum = 0;
+
+      for (let begin = 0; begin < MAX_IMPORT_TRACKS; begin += QQ_PAGE_SIZE) {
+        if (stopRequested || mySeq !== runSeq) break;
+        const rpcRes = await ctx.http.postJson(
+          'https://u.y.qq.com/cgi-bin/musicu.fcg',
+          {
+            comm: { ct: 24, cv: 0 },
+            req_0: {
+              module: 'srf_diss_info.DissInfoServer',
+              method: 'CgiGetDiss',
+              param: {
+                disstid: Number(id) || 0,
+                dirid: 0,
+                onlysonglist: begin === 0 ? 0 : 1,
+                song_begin: begin,
+                song_num: QQ_PAGE_SIZE,
+              },
             },
           },
-        },
-        headers,
-        9000,
-      );
-      const rpcData = rpcRes && rpcRes.json && rpcRes.json.req_0 && rpcRes.json.req_0.data;
-      const rpcSongs = (rpcData && (rpcData.songlist || rpcData.list)) || [];
-      if (Array.isArray(rpcSongs) && rpcSongs.length > 0) {
-        const tracks = rpcSongs.map(extractQqTrack).filter(Boolean).slice(0, MAX_IMPORT_TRACKS);
-        if (tracks.length > 0) {
-          const dissName =
-            (rpcData.dirinfo && rpcData.dirinfo.title) ||
-            rpcData.dissname ||
-            `QQ 音乐歌单 ${id}`;
-          return { name: String(dissName).trim(), tracks, label: `QQ 音乐 · #${id}` };
+          headers,
+          10000,
+        );
+        const rpcData = rpcRes && rpcRes.json && rpcRes.json.req_0 && rpcRes.json.req_0.data;
+        if (!rpcData) break;
+
+        if (begin === 0) {
+          dissName = String(
+            (rpcData.dirinfo && rpcData.dirinfo.title) || rpcData.dissname || dissName,
+          ).trim();
+          totalSongNum = Number(
+            (rpcData.dirinfo && rpcData.dirinfo.songnum) || rpcData.total_song_num || rpcData.songnum || 0,
+          );
+          if (totalSongNum > MAX_IMPORT_TRACKS) {
+            truncatedFromTotal = totalSongNum;
+          }
         }
+
+        const rpcSongs = (rpcData && (rpcData.songlist || rpcData.list)) || [];
+        if (!Array.isArray(rpcSongs) || !rpcSongs.length) break;
+
+        let addedOnPage = 0;
+        for (const raw of rpcSongs) {
+          const parsed = extractQqTrack(raw);
+          if (!parsed) continue;
+          const k = `${normalizeText(parsed.title)}::${normalizeText(parsed.artist)}::${parsed.durationSec}`;
+          if (seenKeys.has(k)) continue;
+          seenKeys.add(k);
+          pagedTracks.push(parsed);
+          addedOnPage += 1;
+          if (pagedTracks.length >= MAX_IMPORT_TRACKS) break;
+        }
+
+        fetchTotal = Math.min(MAX_IMPORT_TRACKS, Math.max(totalSongNum || 0, pagedTracks.length));
+        fetchDone = pagedTracks.length;
+        sourceLabel = `QQ 音乐 · #${id}`;
+        statusMessage = `正在分页拉取 QQ 歌单 ${fetchDone} / ${fetchTotal}…`;
+        ctx.ui.refreshPanel();
+
+        if (addedOnPage === 0 || rpcSongs.length < QQ_PAGE_SIZE) break;
+        if (totalSongNum > 0 && pagedTracks.length >= Math.min(totalSongNum, MAX_IMPORT_TRACKS)) break;
+      }
+
+      if (pagedTracks.length > 0 && (!classicFallback || pagedTracks.length >= classicFallback.tracks.length)) {
+        return { name: dissName, tracks: pagedTracks, label: `QQ 音乐 · #${id}` };
+      }
+      if (classicFallback && classicFallback.tracks.length > 0) {
+        return classicFallback;
       }
 
       // Channel 3: Mobile share HTML __INITIAL_DATA__ fallback
@@ -497,19 +618,161 @@ const pluginDefinition = defineMelunePlugin({
       throw new Error('未能读取该 QQ 音乐歌单，请确认歌单已公开，或复制文本歌单粘贴导入');
     }
 
-    async function matchOneTrack(track) {
-      const primaryQuery = track.artist ? `${track.title} ${track.artist}` : track.title;
-      try {
-        const first = await ctx.kugou.searchSongs(primaryQuery, 1, 8);
-        let picked = pickBestCandidate(track, (first && first.songs) || []);
-        if (!picked && track.artist) {
-          const retry = await ctx.kugou.searchSongs(track.title, 1, 8);
-          picked = pickBestCandidate(track, (retry && retry.songs) || []);
+    async function runMatchLoop(mySeq, startCursor, initialHits, initialMisses) {
+      phase = 'matching';
+      const total = sourceTracks.length;
+      const seenHash = new Set();
+      const hits = [];
+      const misses = [];
+
+      for (const s of initialHits || []) {
+        if (s && s.hash) {
+          const h = String(s.hash).toLowerCase();
+          if (!seenHash.has(h)) {
+            seenHash.add(h);
+            hits.push(s);
+          }
         }
-        return picked;
-      } catch {
-        return null;
       }
+      for (const u of initialMisses || []) {
+        if (u && u.title) misses.push(u);
+      }
+
+      matchedSongs = hits;
+      unmatchedTracks = misses;
+      matchedChecked = startCursor;
+      statusMessage = `正在 4 路并发匹配酷狗曲库（${matchedChecked} / ${total}，已命中 ${hits.length} 首）…`;
+      ctx.ui.refreshPanel();
+
+      const remainingCount = Math.max(0, total - startCursor);
+      const slotResults = new Array(remainingCount).fill(undefined);
+      let nextRelIdx = 0;
+      let consecutiveErrors = 0;
+      let lastCheckpointAt = matchedChecked;
+      let lastUiFlushAt = Date.now();
+      let savingCheckpoint = false;
+
+      const matchWithBackoff = async (track) => {
+        const primaryQuery = track.artist ? `${track.title} ${track.artist}` : track.title;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const first = await ctx.kugou.searchSongs(primaryQuery, 1, 8);
+            consecutiveErrors = 0;
+            let picked = pickBestCandidate(track, (first && first.songs) || []);
+            if (!picked && track.artist) {
+              const retry = await ctx.kugou.searchSongs(track.title, 1, 8);
+              picked = pickBestCandidate(track, (retry && retry.songs) || []);
+            }
+            return picked;
+          } catch {
+            consecutiveErrors += 1;
+            const waitMs = consecutiveErrors >= 3 ? 2000 : 800;
+            if (attempt === 0 && !stopRequested && mySeq === runSeq) {
+              await sleep(waitMs);
+            }
+          }
+        }
+        return null;
+      };
+
+      const collectOrderedProgress = () => {
+        const nextHits = [...hits];
+        const nextMisses = [...misses];
+        const localSeen = new Set(seenHash);
+        let contiguousChecked = startCursor;
+        for (let i = 0; i < slotResults.length; i += 1) {
+          const res = slotResults[i];
+          if (res === undefined) break;
+          contiguousChecked = startCursor + i + 1;
+          if (res && res.hash) {
+            const h = String(res.hash).toLowerCase();
+            if (!localSeen.has(h)) {
+              localSeen.add(h);
+              nextHits.push(res);
+            }
+          } else {
+            nextMisses.push(sourceTracks[startCursor + i]);
+          }
+        }
+        return { contiguousChecked, nextHits, nextMisses };
+      };
+
+      const worker = async () => {
+        while (!stopRequested && mySeq === runSeq) {
+          const relIdx = nextRelIdx++;
+          if (relIdx >= remainingCount) break;
+          const hit = await matchWithBackoff(sourceTracks[startCursor + relIdx]);
+          if (mySeq !== runSeq) return;
+          slotResults[relIdx] = hit || null;
+          matchedChecked += 1;
+
+          const shouldCheckpoint =
+            !savingCheckpoint &&
+            (matchedChecked - lastCheckpointAt >= CHECKPOINT_INTERVAL || matchedChecked === total);
+          if (shouldCheckpoint) {
+            savingCheckpoint = true;
+            lastCheckpointAt = matchedChecked;
+            const snapData = collectOrderedProgress();
+            if (snapData.contiguousChecked > startCursor) {
+              try {
+                await saveCheckpointSnapshot(
+                  snapData.contiguousChecked,
+                  snapData.nextHits,
+                  snapData.nextMisses,
+                );
+              } finally {
+                savingCheckpoint = false;
+              }
+            } else {
+              savingCheckpoint = false;
+            }
+          }
+
+          const now = Date.now();
+          if (now - lastUiFlushAt >= 280 || matchedChecked === total) {
+            lastUiFlushAt = now;
+            let liveHits = hits.length;
+            for (let j = 0; j < slotResults.length; j += 1) {
+              if (slotResults[j] && slotResults[j].hash) liveHits += 1;
+            }
+            statusMessage = `正在 4 路并发匹配酷狗曲库（${matchedChecked} / ${total}，已命中 ${liveHits} 首）…`;
+            ctx.ui.refreshPanel();
+          }
+        }
+      };
+
+      const workerCount = Math.min(MATCH_CONCURRENCY, Math.max(1, remainingCount));
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (mySeq !== runSeq) return;
+
+      const finalData = collectOrderedProgress();
+      // Also gather any completed results beyond the contiguous frontier if stopped early
+      const finalSeen = new Set(finalData.nextHits.map((s) => String(s.hash).toLowerCase()));
+      for (let i = finalData.contiguousChecked - startCursor; i < slotResults.length; i += 1) {
+        const res = slotResults[i];
+        if (res === undefined) continue;
+        if (res && res.hash) {
+          const h = String(res.hash).toLowerCase();
+          if (!finalSeen.has(h)) {
+            finalSeen.add(h);
+            finalData.nextHits.push(res);
+          }
+        } else {
+          finalData.nextMisses.push(sourceTracks[startCursor + i]);
+        }
+      }
+
+      matchedSongs = finalData.nextHits;
+      unmatchedTracks = finalData.nextMisses;
+      await saveCheckpointSnapshot(finalData.contiguousChecked, matchedSongs, unmatchedTracks);
+
+      phase = 'ready';
+      statusMessage = stopRequested
+        ? `已暂停并保存断点：共命中 ${matchedSongs.length} 首（已完成 ${finalData.contiguousChecked}/${total}）`
+        : `匹配完成：共命中 ${matchedSongs.length} / ${total} 首${truncatedFromTotal ? `（原歌单 ${truncatedFromTotal} 首，已截取前 ${MAX_IMPORT_TRACKS} 首）` : ''}`;
+      ctx.ui.haptic(matchedSongs.length > 0 ? 'success' : 'light');
+      ctx.log('info', statusMessage);
+      ctx.ui.refreshPanel();
     }
 
     async function runParseAndMatch(inputText) {
@@ -517,6 +780,7 @@ const pluginDefinition = defineMelunePlugin({
       rawInput = String(inputText || '').trim();
       stopRequested = false;
       lastImportedSummary = '';
+      truncatedFromTotal = 0;
 
       if (!rawInput) {
         phase = 'error';
@@ -534,7 +798,9 @@ const pluginDefinition = defineMelunePlugin({
       }
 
       phase = 'parsing';
-      statusMessage = '正在解析歌单与全部曲目…';
+      fetchDone = 0;
+      fetchTotal = 0;
+      statusMessage = '正在解析歌单与全量曲目…';
       sourceTracks = [];
       matchedSongs = [];
       unmatchedTracks = [];
@@ -546,15 +812,15 @@ const pluginDefinition = defineMelunePlugin({
         if (parsed.kind === 'netease-short') {
           const resolvedId = await resolveShortlinkId(parsed.url, 'netease');
           if (!resolvedId) throw new Error('网易云短链解析失败，请直接复制歌单网页链接');
-          fetched = await fetchNetEasePlaylist(resolvedId);
+          fetched = await fetchNetEasePlaylist(resolvedId, mySeq);
         } else if (parsed.kind === 'netease') {
-          fetched = await fetchNetEasePlaylist(parsed.id);
+          fetched = await fetchNetEasePlaylist(parsed.id, mySeq);
         } else if (parsed.kind === 'qq-short') {
           const resolvedId = await resolveShortlinkId(parsed.url, 'qq');
           if (!resolvedId) throw new Error('QQ 音乐短链解析失败，请直接复制完整歌单链接');
-          fetched = await fetchQqPlaylist(resolvedId);
+          fetched = await fetchQqPlaylist(resolvedId, mySeq);
         } else if (parsed.kind === 'qq') {
-          fetched = await fetchQqPlaylist(parsed.id);
+          fetched = await fetchQqPlaylist(parsed.id, mySeq);
         } else if (parsed.kind === 'text') {
           const today = new Date().toISOString().slice(0, 10);
           fetched = {
@@ -568,63 +834,10 @@ const pluginDefinition = defineMelunePlugin({
         sourceTracks = fetched.tracks;
         playlistName = fetched.name || '导入歌单';
         sourceLabel = fetched.label || '外部歌单';
-
-        phase = 'matching';
-        statusMessage = `正在匹配酷狗曲库（0 / ${sourceTracks.length}）…`;
-        ctx.log('info', `解析完成：${sourceLabel}，共 ${sourceTracks.length} 首，开始 3 路并发匹配`);
-        ctx.ui.refreshPanel();
-
-        const results = new Array(sourceTracks.length).fill(null);
-        let cursor = 0;
-        let lastUiFlushAt = Date.now();
-
-        const worker = async () => {
-          while (!stopRequested && mySeq === runSeq) {
-            const idx = cursor++;
-            if (idx >= sourceTracks.length) break;
-            const hit = await matchOneTrack(sourceTracks[idx]);
-            if (mySeq !== runSeq) return;
-            results[idx] = hit;
-            matchedChecked += 1;
-
-            const now = Date.now();
-            if (now - lastUiFlushAt >= 320 || matchedChecked === sourceTracks.length) {
-              lastUiFlushAt = now;
-              statusMessage = `正在匹配酷狗曲库（${matchedChecked} / ${sourceTracks.length}）…`;
-              ctx.ui.refreshPanel();
-            }
-          }
-        };
-
-        const workerCount = Math.min(MATCH_CONCURRENCY, Math.max(1, sourceTracks.length));
-        await Promise.all(Array.from({ length: workerCount }, () => worker()));
-        if (mySeq !== runSeq) return;
-
-        const seenHash = new Set();
-        const hits = [];
-        const misses = [];
-        for (let i = 0; i < sourceTracks.length; i += 1) {
-          const song = results[i];
-          if (song && song.hash) {
-            const h = String(song.hash).toLowerCase();
-            if (!seenHash.has(h)) {
-              seenHash.add(h);
-              hits.push(song);
-            }
-          } else if (i < matchedChecked) {
-            misses.push(sourceTracks[i]);
-          }
-        }
-
-        matchedSongs = hits;
-        unmatchedTracks = misses;
-        phase = 'ready';
-        statusMessage = stopRequested
-          ? `已提前停止：共命中 ${hits.length} 首（已检索 ${matchedChecked}/${sourceTracks.length}）`
-          : `匹配完成：共命中 ${hits.length} / ${sourceTracks.length} 首`;
-        ctx.ui.haptic(hits.length > 0 ? 'success' : 'light');
-        ctx.log('info', statusMessage);
-        ctx.ui.refreshPanel();
+        fetchDone = sourceTracks.length;
+        fetchTotal = sourceTracks.length;
+        ctx.log('info', `解析完成：${sourceLabel}，共 ${sourceTracks.length} 首，开始 4 路并发匹配`);
+        await runMatchLoop(mySeq, 0, [], []);
       } catch (err) {
         if (mySeq !== runSeq) return;
         phase = 'error';
@@ -635,9 +848,102 @@ const pluginDefinition = defineMelunePlugin({
       }
     }
 
+    async function resumeFromCheckpoint() {
+      if (!savedCheckpoint || !Array.isArray(savedCheckpoint.sourceTracks) || !savedCheckpoint.sourceTracks.length) {
+        ctx.ui.toast('暂无可恢复的断点进度');
+        return;
+      }
+      const mySeq = ++runSeq;
+      stopRequested = false;
+      lastImportedSummary = '';
+      rawInput = savedCheckpoint.rawInput || rawInput;
+      sourceLabel = savedCheckpoint.sourceLabel || '恢复歌单';
+      playlistName = savedCheckpoint.playlistName || '导入歌单';
+      sourceTracks = savedCheckpoint.sourceTracks;
+      const startCursor = Math.min(Number(savedCheckpoint.cursor || 0), sourceTracks.length);
+      const prevHits = Array.isArray(savedCheckpoint.matchedSongs) ? savedCheckpoint.matchedSongs : [];
+      const prevMisses = Array.isArray(savedCheckpoint.unmatchedTracks) ? savedCheckpoint.unmatchedTracks : [];
+      ctx.log('info', `从断点恢复匹配：${startCursor} / ${sourceTracks.length}`);
+      await runMatchLoop(mySeq, startCursor, prevHits, prevMisses);
+    }
+
+    function useCheckpointDirectly() {
+      if (!savedCheckpoint || !Array.isArray(savedCheckpoint.matchedSongs) || !savedCheckpoint.matchedSongs.length) {
+        ctx.ui.toast('断点中暂无已匹配歌曲');
+        return;
+      }
+      rawInput = savedCheckpoint.rawInput || rawInput;
+      sourceLabel = savedCheckpoint.sourceLabel || '恢复歌单';
+      playlistName = savedCheckpoint.playlistName || '导入歌单';
+      sourceTracks = Array.isArray(savedCheckpoint.sourceTracks) ? savedCheckpoint.sourceTracks : [];
+      matchedSongs = [...savedCheckpoint.matchedSongs];
+      unmatchedTracks = Array.isArray(savedCheckpoint.unmatchedTracks) ? [...savedCheckpoint.unmatchedTracks] : [];
+      matchedChecked = Number(savedCheckpoint.cursor || matchedSongs.length);
+      phase = 'ready';
+      statusMessage = `已载入断点结果：共 ${matchedSongs.length} 首已匹配歌曲，可直接导入`;
+      ctx.ui.haptic('success');
+      ctx.ui.refreshPanel();
+    }
+
     async function recordHistory(entry) {
       history = [entry, ...history].slice(0, 8);
       await ctx.storage.set(STORAGE_HISTORY_KEY, history);
+    }
+
+    async function writeTracksInBatches(initialListId, baseName, tracks, allowAutoSplit) {
+      let activeListId = initialListId;
+      let volumeIndex = 1;
+      const volumeNames = [baseName];
+      let totalAdded = 0;
+      let failedBatches = 0;
+
+      writeDone = 0;
+      writeTotal = tracks.length;
+      writeTargetLabel = baseName;
+      statusMessage = `正在写入云端歌单「${baseName}」0 / ${tracks.length}…`;
+      ctx.ui.refreshPanel();
+
+      for (let offset = 0; offset < tracks.length; offset += WRITE_BATCH_SIZE) {
+        const batch = tracks.slice(offset, offset + WRITE_BATCH_SIZE);
+        let batchOk = false;
+
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            const added = await ctx.kugou.addTracksToPlaylist(activeListId, batch);
+            totalAdded += Number(added || batch.length);
+            batchOk = true;
+            break;
+          } catch (err) {
+            if (allowAutoSplit && isPlaylistCapacityError(err) && volumeIndex < 8) {
+              volumeIndex += 1;
+              const nextVolName = buildSplitPlaylistName(baseName, volumeIndex);
+              ctx.log('warn', `歌单「${writeTargetLabel}」触发容量上限，自动新建分卷「${nextVolName}」续写`);
+              const nextCreated = await ctx.kugou.createPlaylist(nextVolName, false);
+              const nextId = nextCreated && (nextCreated.listId || nextCreated.id);
+              if (!nextId) {
+                throw err;
+              }
+              activeListId = nextId;
+              writeTargetLabel = nextVolName;
+              volumeNames.push(nextVolName);
+              attempt = -1; // Retry this exact batch against the new volume
+              continue;
+            }
+            if (attempt < 2) {
+              await sleep(attempt === 0 ? 600 : 1400);
+            }
+          }
+        }
+
+        if (!batchOk) {
+          failedBatches += 1;
+        }
+        writeDone = Math.min(tracks.length, offset + batch.length);
+        statusMessage = `正在写入云端歌单「${writeTargetLabel}」${writeDone} / ${tracks.length}…`;
+        ctx.ui.refreshPanel();
+      }
+
+      return { totalAdded, failedBatches, volumeNames };
     }
 
     async function importIntoNewPlaylist() {
@@ -647,29 +953,42 @@ const pluginDefinition = defineMelunePlugin({
       }
       const targetName = String(playlistName || '').trim() || `导入歌单 ${new Date().toISOString().slice(0, 10)}`;
       phase = 'importing';
-      statusMessage = `正在新建云端歌单「${targetName}」并写入 ${matchedSongs.length} 首歌曲…`;
+      writeDone = 0;
+      writeTotal = matchedSongs.length;
+      writeTargetLabel = targetName;
+      statusMessage = `正在新建云端歌单「${targetName}」并分批写入 ${matchedSongs.length} 首歌曲…`;
       ctx.ui.refreshPanel();
 
       try {
-        // Zero empty playlists: ONLY create cloud playlist once matchedSongs is non-empty!
         const created = await ctx.kugou.createPlaylist(targetName, false);
         const listId = created && (created.listId || created.id);
         if (!listId) {
           throw new Error('新建云端歌单失败，请确认已登录酷狗账号');
         }
-        const added = await ctx.kugou.addTracksToPlaylist(listId, matchedSongs);
+        const { totalAdded, failedBatches, volumeNames } = await writeTracksInBatches(
+          listId,
+          targetName,
+          matchedSongs,
+          true,
+        );
         phase = 'done';
-        lastImportedSummary = `已导入 ${added} 首到新建歌单「${targetName}」`;
+        const volText =
+          volumeNames.length > 1
+            ? `（已自动分卷：${volumeNames.map((n) => `「${n}」`).join('、')}）`
+            : `到新建歌单「${targetName}」`;
+        const failText = failedBatches > 0 ? `，${failedBatches} 批网络超时已跳过` : '';
+        lastImportedSummary = `已导入 ${totalAdded} 首${volText}${failText}`;
         statusMessage = lastImportedSummary;
+        await clearCheckpointSnapshot();
         await recordHistory({
           name: targetName,
           source: sourceLabel,
-          matched: added,
+          matched: totalAdded,
           total: sourceTracks.length,
           at: new Date().toISOString().slice(0, 16).replace('T', ' '),
         });
         ctx.ui.haptic('success');
-        ctx.ui.toast(lastImportedSummary, 3200);
+        ctx.ui.toast(lastImportedSummary, 3500);
         ctx.log('info', lastImportedSummary);
       } catch (err) {
         phase = 'ready';
@@ -685,22 +1004,36 @@ const pluginDefinition = defineMelunePlugin({
     async function importIntoExistingPlaylist(listId, name) {
       if (!matchedSongs.length || !listId) return;
       phase = 'importing';
-      statusMessage = `正在写入 ${matchedSongs.length} 首歌曲到「${name}」…`;
+      writeDone = 0;
+      writeTotal = matchedSongs.length;
+      writeTargetLabel = name;
+      statusMessage = `正在分批写入 ${matchedSongs.length} 首歌曲到「${name}」…`;
       ctx.ui.refreshPanel();
       try {
-        const added = await ctx.kugou.addTracksToPlaylist(listId, matchedSongs);
+        const { totalAdded, failedBatches, volumeNames } = await writeTracksInBatches(
+          listId,
+          name,
+          matchedSongs,
+          true,
+        );
         phase = 'done';
-        lastImportedSummary = `已追加 ${added} 首到歌单「${name}」`;
+        const extraVol =
+          volumeNames.length > 1
+            ? `（超限部分已自动分卷至 ${volumeNames.slice(1).map((n) => `「${n}」`).join('、')}）`
+            : '';
+        const failText = failedBatches > 0 ? `，${failedBatches} 批超时已跳过` : '';
+        lastImportedSummary = `已追加 ${totalAdded} 首到歌单「${name}」${extraVol}${failText}`;
         statusMessage = lastImportedSummary;
+        await clearCheckpointSnapshot();
         await recordHistory({
           name,
           source: sourceLabel,
-          matched: added,
+          matched: totalAdded,
           total: sourceTracks.length,
           at: new Date().toISOString().slice(0, 16).replace('T', ' '),
         });
         ctx.ui.haptic('success');
-        ctx.ui.toast(lastImportedSummary, 3200);
+        ctx.ui.toast(lastImportedSummary, 3500);
       } catch (err) {
         phase = 'ready';
         const msg = (err && err.message) || '写入已有歌单失败';
@@ -732,58 +1065,127 @@ const pluginDefinition = defineMelunePlugin({
 
     ctx.registerPanel({
       getBadge() {
-        if (phase === 'matching' || phase === 'parsing') {
+        if (phase === 'parsing' && fetchTotal > 0) {
+          return { text: `拉取 ${fetchDone}/${fetchTotal}`, tone: 'accent' };
+        }
+        if (phase === 'matching') {
           return { text: `${matchedChecked}/${sourceTracks.length || '…'}`, tone: 'accent' };
+        }
+        if (phase === 'importing' && writeTotal > 0) {
+          return { text: `写入 ${writeDone}/${writeTotal}`, tone: 'accent' };
         }
         if (phase === 'ready' && matchedSongs.length > 0) {
           return { text: `待导入 ${matchedSongs.length} 首`, tone: 'success' };
         }
+        if (savedCheckpoint && savedCheckpoint.cursor < savedCheckpoint.sourceTracks.length) {
+          return { text: `可续传 ${savedCheckpoint.cursor}/${savedCheckpoint.sourceTracks.length}`, tone: 'warning' };
+        }
         return null;
       },
       render() {
-        const sections = [
-          {
-            title: '粘贴外部歌单链接或纯文本',
+        const sections = [];
+
+        if (
+          phase !== 'parsing' &&
+          phase !== 'matching' &&
+          phase !== 'importing' &&
+          savedCheckpoint &&
+          savedCheckpoint.sourceTracks.length > 0 &&
+          (savedCheckpoint.cursor < savedCheckpoint.sourceTracks.length ||
+            (phase === 'idle' && savedCheckpoint.matchedSongs && savedCheckpoint.matchedSongs.length > 0))
+        ) {
+          const cpDone = savedCheckpoint.cursor || 0;
+          const cpTotal = savedCheckpoint.sourceTracks.length;
+          const cpHits = (savedCheckpoint.matchedSongs && savedCheckpoint.matchedSongs.length) || 0;
+          const hasRemaining = cpDone < cpTotal;
+          sections.push({
+            title: '检测到上次中断进度',
             blocks: [
               {
-                type: 'text-input',
-                id: 'source_input',
-                label: '支持网易云 / QQ 音乐分享文案、短链或纯文本歌单',
-                placeholder:
-                  '粘贴网易云 / QQ 音乐歌单分享链接（含 163cn.tv / c6.y.qq.com 短链）\n或直接粘贴每行一首：晴天 - 周杰伦',
-                value: rawInput,
-                submitLabel: phase === 'matching' || phase === 'parsing' ? '解析中…' : '解析并匹配',
-                action: 'parse_and_match',
-                multiline: true,
-                rows: 4,
-                clearable: true,
-                hint: '网易云自动二段拉取全量曲目（打破 10 首限制）；纯文本支持「歌名 - 歌手」格式，单次最多 300 首。',
+                type: 'progress',
+                label: savedCheckpoint.playlistName || savedCheckpoint.sourceLabel || '未完成导入任务',
+                current: cpDone,
+                total: cpTotal,
+                detail: `已命中 ${cpHits} 首 · 更新于 ${savedCheckpoint.updatedAt || '刚刚'}`,
+                tone: hasRemaining ? 'warning' : 'success',
+              },
+              {
+                type: 'button-row',
+                buttons: [
+                  ...(hasRemaining
+                    ? [
+                        {
+                          id: 'resume_checkpoint',
+                          label: `继续匹配剩余 (${cpTotal - cpDone})`,
+                          action: 'resume_checkpoint',
+                          variant: 'primary',
+                        },
+                      ]
+                    : []),
+                  {
+                    id: 'use_checkpoint_now',
+                    label: `直接导入已匹配 (${cpHits})`,
+                    action: 'use_checkpoint_now',
+                    variant: hasRemaining ? 'secondary' : 'primary',
+                    disabled: cpHits === 0,
+                  },
+                  {
+                    id: 'clear_checkpoint',
+                    label: '清除断点',
+                    action: 'clear_checkpoint',
+                    variant: 'danger',
+                  },
+                ],
               },
             ],
-          },
-        ];
+          });
+        }
+
+        sections.push({
+          title: '粘贴外部歌单链接或纯文本',
+          blocks: [
+            {
+              type: 'text-input',
+              id: 'source_input',
+              label: '支持网易云 / QQ 音乐千首大歌单、短链或纯文本',
+              placeholder:
+                '粘贴网易云 / QQ 音乐歌单分享链接（含 163cn.tv / c6.y.qq.com 短链）\n或直接粘贴每行一首：晴天 - 周杰伦',
+              value: rawInput,
+              submitLabel: phase === 'matching' || phase === 'parsing' ? '处理中…' : '解析并匹配',
+              action: 'parse_and_match',
+              multiline: true,
+              rows: 4,
+              clearable: true,
+              hint: `单次最高支持 ${MAX_IMPORT_TRACKS} 首全量分页拉取，4 路并发匹配并每 ${CHECKPOINT_INTERVAL} 首自动保存断点，随时可暂停续传。`,
+            },
+          ],
+        });
 
         if (phase === 'parsing' || phase === 'matching') {
+          const isParsing = phase === 'parsing';
+          const cur = isParsing ? fetchDone : matchedChecked;
+          const tot = isParsing ? Math.max(fetchTotal, 1) : Math.max(sourceTracks.length, 1);
           sections.push({
-            title: '实时匹配进度',
+            title: isParsing ? '全量分页拉取中' : '实时匹配进度',
             blocks: [
               {
-                type: 'hero-stat',
+                type: 'progress',
                 label: sourceLabel || '正在读取歌单',
-                value: `${matchedChecked}`,
-                unit: `/ ${sourceTracks.length || '…'} 首`,
-                sub: statusMessage,
-                badge: phase === 'parsing' ? '拉取中' : '3 路匹配中',
+                current: cur,
+                total: tot,
+                detail: statusMessage,
+                tone: 'accent',
               },
               {
                 type: 'button-row',
                 buttons: [
                   {
                     id: 'stop_match',
-                    label: '停止并保留已匹配',
+                    label: stopRequested ? '正在停止…' : '停止并保存断点',
                     action: 'stop_match',
                     variant: 'danger',
-                    disabled: phase !== 'matching' || stopRequested,
+                    disabled: stopRequested,
+                    allowWhileBusy: true,
                   },
                 ],
               },
@@ -801,7 +1203,19 @@ const pluginDefinition = defineMelunePlugin({
               sub: statusMessage,
               badge: `命中率 ${hitRate}`,
             },
-            {
+          ];
+
+          if (phase === 'importing') {
+            resultBlocks.push({
+              type: 'progress',
+              label: `正在分批写入「${writeTargetLabel || playlistName}」`,
+              current: writeDone,
+              total: Math.max(writeTotal, 1),
+              detail: `每批 ${WRITE_BATCH_SIZE} 首 · 失败自动重试，触及歌单上限自动分卷`,
+              tone: 'accent',
+            });
+          } else {
+            resultBlocks.push({
               type: 'kv-grid',
               columns: 3,
               items: [
@@ -809,8 +1223,8 @@ const pluginDefinition = defineMelunePlugin({
                 { label: '未匹配', value: `${unmatchedTracks.length} 首`, muted: unmatchedTracks.length === 0 },
                 { label: '待建单名', value: playlistName || '导入歌单' },
               ],
-            },
-          ];
+            });
+          }
 
           if (matchedSongs.length > 0) {
             resultBlocks.push(
@@ -828,7 +1242,10 @@ const pluginDefinition = defineMelunePlugin({
                 buttons: [
                   {
                     id: 'import_new',
-                    label: phase === 'importing' ? '正在写入…' : `新建歌单并导入 (${matchedSongs.length})`,
+                    label:
+                      phase === 'importing'
+                        ? `写入中 ${writeDone}/${writeTotal}…`
+                        : `新建歌单并导入 (${matchedSongs.length})`,
                     action: 'import_new',
                     variant: 'primary',
                     loading: phase === 'importing',
@@ -849,7 +1266,7 @@ const pluginDefinition = defineMelunePlugin({
             if (userPlaylists.length > 0) {
               existingBlocks.push({
                 type: 'badge-list',
-                title: '轻点下方歌单直接追加写入',
+                title: '轻点下方歌单直接分批追加写入',
                 items: userPlaylists.slice(0, 12).map((pl) => ({
                   label: `${pl.isFavorite ? '我喜欢' : pl.name} (${pl.trackCount})`,
                   action: 'import_existing',
@@ -881,13 +1298,11 @@ const pluginDefinition = defineMelunePlugin({
           }
 
           if (unmatchedTracks.length > 0) {
-            const previewLines = unmatchedTracks
-              .slice(0, 15)
-              .map((u, idx) => ({
-                label: `${idx + 1}. ${u.title}`,
-                status: 'skipped',
-                detail: u.artist || '未命中',
-              }));
+            const previewLines = unmatchedTracks.slice(0, 20).map((u, idx) => ({
+              label: `${idx + 1}. ${u.title}`,
+              status: 'skipped',
+              detail: u.artist || '未命中',
+            }));
             resultBlocks.push({
               type: 'collapsible',
               id: 'unmatched_list',
@@ -955,7 +1370,7 @@ const pluginDefinition = defineMelunePlugin({
         }
 
         return {
-          subtitle: '无头纯数据迁入 · 先精准匹配再建单，绝不残留空歌单',
+          subtitle: '最高 2,000 首全量迁入 · 断点续传 · 超限自动分卷 · 零空歌单',
           sections,
         };
       },
@@ -963,13 +1378,27 @@ const pluginDefinition = defineMelunePlugin({
       async onAction(action, payload) {
         if (action === 'parse_and_match') {
           const val = String((payload && payload.value) || rawInput || '').trim();
-          // Start matching asynchronously so panel stays responsive for stop_match!
           void runParseAndMatch(val);
+          return;
+        }
+        if (action === 'resume_checkpoint') {
+          void resumeFromCheckpoint();
+          return;
+        }
+        if (action === 'use_checkpoint_now') {
+          useCheckpointDirectly();
+          return;
+        }
+        if (action === 'clear_checkpoint') {
+          await clearCheckpointSnapshot();
+          ctx.ui.toast('已清除断点进度');
+          ctx.ui.refreshPanel();
           return;
         }
         if (action === 'stop_match') {
           stopRequested = true;
-          ctx.ui.toast('正在停止并整理已匹配歌曲…');
+          ctx.ui.toast('正在停止并保存断点进度…');
+          ctx.ui.refreshPanel();
           return;
         }
         if (action === 'set_playlist_name') {
@@ -981,13 +1410,13 @@ const pluginDefinition = defineMelunePlugin({
           return;
         }
         if (action === 'import_new') {
-          await importIntoNewPlaylist();
+          void importIntoNewPlaylist();
           return;
         }
         if (action === 'import_existing') {
           const listId = String((payload && payload.listId) || '').trim();
           const name = String((payload && payload.name) || '歌单').trim();
-          await importIntoExistingPlaylist(listId, name);
+          void importIntoExistingPlaylist(listId, name);
           return;
         }
         if (action === 'load_existing') {
@@ -1021,6 +1450,10 @@ const pluginDefinition = defineMelunePlugin({
 });
 
 pluginDefinition._helpers = {
+  MAX_IMPORT_TRACKS,
+  MATCH_CONCURRENCY,
+  CHECKPOINT_INTERVAL,
+  WRITE_BATCH_SIZE,
   normalizeText,
   parsePlainTextTracks,
   parseSourceInput,
@@ -1029,6 +1462,8 @@ pluginDefinition._helpers = {
   extractNetEaseTrack,
   extractQqTrack,
   extractQqHtmlInitialTracks,
+  isPlaylistCapacityError,
+  buildSplitPlaylistName,
 };
 
 module.exports = pluginDefinition;

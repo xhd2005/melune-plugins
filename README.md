@@ -9,13 +9,14 @@
 
 ---
 
-## 🧩 精选 5 款官方扩展
+## 🧩 精选 6 款官方扩展
 
 | 名称 | 插件 ID | 版本 | 简介 |
 | :--- | :--- | :---: | :--- |
 | **每日签到** | [`melune-daily-checkin`](plugins/melune-daily-checkin) | `v1.2.0` | 一键领取每日畅听与特权升级，自动同步云端全月打卡日历，支持多账号轮签 |
 | **自动组队** | [`melune-team-vip`](plugins/melune-team-vip) | `v1.2.0` | 改编自 `oneday5799/auto-team-vip` (MIT)：开箱全自动建队、匹配 3 人车队瓜分 VIP，支持自定义自建 v2 Worker |
 | **音源解灰** | [`melune-smart-unblock`](plugins/melune-smart-unblock) | `v1.2.0` | 酷我 320k / 酷狗异版 / JOOX / B站音频四通道并行评分、Range 验活与单曲锁定 |
+| **歌单导入** | [`melune-playlist-import`](plugins/melune-playlist-import) | `v1.0.0` | 粘贴网易云 / QQ 音乐分享链接（支持短链与网易云全量二段拉取）或纯文本歌单，3 路并发匹配一键建单导入或队列开听（需弥音 `v2.6.0+`） |
 | **歌词净化** | [`melune-lyric-cleaner`](plugins/melune-lyric-cleaner) | `v1.2.0` | 自动剔除歌词首尾作词、作曲、编曲、混音与平台版权水印，还原纯净歌词 |
 | **助眠定时** | [`melune-sleep-timer`](plugins/melune-sleep-timer) | `v1.0.0` | 一键设定 15/30/45/60 分钟或播完本曲自动暂停播放（需弥音 `v2.5.2+`） |
 

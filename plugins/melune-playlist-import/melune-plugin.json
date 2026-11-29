@@ -1,0 +1,27 @@
+{
+  "protocol": "melune-ext/v1",
+  "id": "melune-playlist-import",
+  "name": "歌单导入",
+  "version": "1.0.0",
+  "author": "Hayden Xue (@xhd2005)",
+  "license": "MIT",
+  "category": "utility",
+  "icon": "playlist-add",
+  "featured": true,
+  "tagline": "一键导入网易云 / QQ 音乐 / 文本歌单至弥音",
+  "description": "粘贴网易云音乐、QQ 音乐分享文案/短链或纯文本歌单，自动全量拉取曲目并三路并发精准匹配酷狗曲库，一键新建云端歌单导入或直接送入队列开听。",
+  "entry": "index.js",
+  "sha256": "8ce982c87009002e894b16f5a58faea9be7744e7d06e4a9deebdcbdea18dc23c",
+  "minAppVersion": "2.6.0",
+  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-playlist-import",
+  "permissions": [
+    "storage",
+    "network",
+    "kugou.api",
+    "ui.panel"
+  ],
+  "hostPermissions": [
+    "kugou.playlist",
+    "player.control"
+  ]
+}

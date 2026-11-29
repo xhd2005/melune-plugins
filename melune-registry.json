@@ -36,7 +36,7 @@
       "protocol": "melune-ext/v1",
       "id": "melune-folia",
       "name": "封面视界",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": "Hayden Xue (@xhd2005)",
       "license": "MIT",
       "category": "lyrics",
@@ -45,7 +45,7 @@
       "tagline": "Folia 120Hz 封面矩阵与高对比排版歌词",
       "description": "将经典的 Folia 封面墙与编辑风大字歌词以插件形态解耦带入弥音：基于宿主单 Canvas 120Hz 渲染引擎，彻底消除 WebView 黑洞与闪烁，并支持自由调节砖块间隙与 Folia 全局歌词视觉样式。",
       "entry": "index.js",
-      "sha256": "ec6462ed8f5b1b6f76243b3a693365351f247b7ebff37705383eb09bc6caf261",
+      "sha256": "b661a3094a09d161bb6c86cae1d7937fb69513b1c4c107f078652518ead4e3be",
       "minAppVersion": "2.6.2",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-folia",
       "permissions": [

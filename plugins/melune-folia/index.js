@@ -1,5 +1,5 @@
 /**
- * melune-folia (Folia 视界) — v1.0.0
+ * melune-folia (Folia 视界) — v1.1.0
  *
  * Official melune-ext/v1 visual extension that decouples the 2D Folia Mosaic
  * landscape stage and Folia Editorial lyrics preset from core.
@@ -47,6 +47,7 @@ module.exports = defineMelunePlugin({
           rimGlow: prefs.rimGlow,
           autoRecenter: prefs.autoRecenter,
           contrast: prefs.contrast,
+          highlightGlow: prefs.highlightGlow,
         },
       });
 
@@ -100,9 +101,12 @@ module.exports = defineMelunePlugin({
                   badge: isFoliaLyric ? '歌词已开启' : '插件就绪',
                   tone: 'indigo',
                   stats: [
-                    { label: '当前歌词样式', value: isFoliaLyric ? 'Folia 排版' : '系统默认' },
-                    { label: '默认横屏舞台', value: isMosaicDefault ? '封面矩阵' : '沉浸台' },
-                    { label: '瓦片缝隙', value: prefs.tileGap === 0 ? '无缝 0px' : `${prefs.tileGap}px` },
+                    { label: '当前歌词样式', value: isFoliaLyric ? 'Folia' : '扫光' },
+                    {
+                      label: '默认横屏舞台',
+                      value: isMosaicDefault ? '封面矩阵' : activeStage === 'coverflow' ? '封面墙' : '沉浸台',
+                    },
+                    { label: '瓦片缝隙', value: `${prefs.tileGap}px` },
                   ],
                   primaryAction: {
                     label: isFoliaLyric ? '还原默认逐字扫光' : '立即启用 Folia 歌词样式',
@@ -113,6 +117,17 @@ module.exports = defineMelunePlugin({
                     action: 'toggleDefaultStage',
                   },
                 },
+                {
+                  type: 'button-row',
+                  buttons: [
+                    {
+                      id: 'preview-mosaic',
+                      label: '立即横屏体验封面矩阵',
+                      action: 'previewLandscapeMosaic',
+                      variant: 'primary',
+                    },
+                  ],
+                },
               ],
             },
             {
@@ -122,9 +137,9 @@ module.exports = defineMelunePlugin({
                   type: 'filter-chips',
                   title: '封面砖块间距',
                   items: [
-                    { id: 'gap-0', label: '无缝贴合 (0px)', active: prefs.tileGap === 0, action: 'setGap', payload: { gap: 0 } },
-                    { id: 'gap-2', label: '微缝层次 (2px)', active: prefs.tileGap === 2, action: 'setGap', payload: { gap: 2 } },
-                    { id: 'gap-6', label: '宽松画册 (6px)', active: prefs.tileGap === 6, action: 'setGap', payload: { gap: 6 } },
+                    { id: 'gap-0', label: '无缝 0px', active: prefs.tileGap === 0, action: 'setGap', payload: { gap: 0 } },
+                    { id: 'gap-2', label: '微缝 2px', active: prefs.tileGap === 2, action: 'setGap', payload: { gap: 2 } },
+                    { id: 'gap-6', label: '宽松 6px', active: prefs.tileGap === 6, action: 'setGap', payload: { gap: 6 } },
                   ],
                 },
                 {
@@ -193,28 +208,50 @@ module.exports = defineMelunePlugin({
           ctx.ui.toast(next === 'mosaic' ? '横屏默认将打开 Folia 封面矩阵' : '横屏默认已恢复沉浸台');
           return;
         }
+        if (action === 'previewLandscapeMosaic') {
+          if (typeof ctx.ui.previewLandscapeStage === 'function') {
+            ctx.ui.previewLandscapeStage('mosaic');
+          } else {
+            ctx.ui.setLandscapeStage?.('mosaic');
+            ctx.ui.toast('已设为默认封面矩阵，旋转至横屏即可体验');
+          }
+          return;
+        }
         if (action === 'setGap') {
-          await savePrefs({ tileGap: Number(payload?.gap) });
+          const gap = Number(payload?.gap);
+          await savePrefs({ tileGap: gap });
+          ctx.ui.toast(
+            prefs.tileGap === 0
+              ? '封面矩阵已切换为无缝贴合 (0px)'
+              : prefs.tileGap === 6
+                ? '封面矩阵已切换为宽松画册 (6px)'
+                : '封面矩阵已切换为微缝层次 (2px)',
+          );
           return;
         }
         if (action === 'toggleCaptions') {
           await savePrefs({ showTileCaptions: !prefs.showTileCaptions });
+          ctx.ui.toast(prefs.showTileCaptions ? '已开启矩阵封面歌名底栏' : '已隐藏矩阵封面歌名底栏');
           return;
         }
         if (action === 'toggleRimGlow') {
           await savePrefs({ rimGlow: !prefs.rimGlow });
+          ctx.ui.toast(prefs.rimGlow ? '已开启当前主卡霓虹光环' : '已关闭当前主卡霓虹光环');
           return;
         }
         if (action === 'toggleAutoRecenter') {
           await savePrefs({ autoRecenter: !prefs.autoRecenter });
+          ctx.ui.toast(prefs.autoRecenter ? '已开启切歌自动居中回正' : '已关闭切歌自动居中回正');
           return;
         }
         if (action === 'setContrast') {
           await savePrefs({ contrast: payload?.contrast === 'high' ? 'high' : 'soft' });
+          ctx.ui.toast(prefs.contrast === 'high' ? '已开启高对比聚焦气泡与景深' : '已切换柔和渐变退隐');
           return;
         }
         if (action === 'toggleHighlightGlow') {
           await savePrefs({ highlightGlow: !prefs.highlightGlow });
+          ctx.ui.toast(prefs.highlightGlow ? '已开启焦点歌词柔和光晕' : '已关闭焦点歌词光晕');
         }
       },
     });

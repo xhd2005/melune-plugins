@@ -1,21 +1,16 @@
 /**
- * melune-folia (封面视界) — v2.0.0
+ * melune-folia (封面视界) — v2.1.0
  *
- * Official melune-ext/v1 visual extension with 3 cleanly separated tabs:
- * 1) Folia 歌词 (Classic Kinetic / Poster / Editorial — synced Portrait & Landscape)
- * 2) 竖版视界 (歌单 | 专辑 | 歌手 | 在播队列 infinite brick wall)
- * 3) 横版矩阵 (2x2 Hero Mosaic stage)
+ * Official melune-ext/v1 visual extension with 2 focused Cover Wall modes:
+ * 1) 竖版视界 (歌单 | 专辑 | 歌手 | 在播队列 infinite brick wall)
+ * 2) 横版矩阵 (2x2 Hero Mosaic stage)
  */
 
 const STORAGE_KEY = 'folia.prefs.v2';
 const LEGACY_KEY = 'folia.prefs.v1';
 
 const DEFAULT_PREFS = {
-  activeUiTab: 'lyrics',
-  lyricVariant: 'classic',
-  fontScale: 1.0,
-  highlightGlow: true,
-  contrast: 'soft',
+  activeUiTab: 'portrait',
   portraitDefaultTab: 'albums',
   portraitGap: 8,
   portraitShowCaptions: false,
@@ -31,21 +26,14 @@ function sanitizePrefs(raw) {
   const tileGap = gapNum === 0 || gapNum === 2 || gapNum === 6 ? gapNum : 2;
   const pGapNum = Number(src.portraitGap);
   const portraitGap = pGapNum === 0 || pGapNum === 8 || pGapNum === 12 ? pGapNum : 8;
-  const activeUiTab = src.activeUiTab === 'portrait' || src.activeUiTab === 'landscape' ? src.activeUiTab : 'lyrics';
-  const lyricVariant =
-    src.lyricVariant === 'poster' || src.lyricVariant === 'editorial' ? src.lyricVariant : 'classic';
+  const activeUiTab = src.activeUiTab === 'landscape' ? 'landscape' : 'portrait';
   const portraitDefaultTab =
     src.portraitDefaultTab === 'playlists' || src.portraitDefaultTab === 'artists' || src.portraitDefaultTab === 'queue'
       ? src.portraitDefaultTab
       : 'albums';
-  const fontScale = Number(src.fontScale) >= 1.1 ? 1.15 : 1.0;
 
   return {
     activeUiTab,
-    lyricVariant,
-    fontScale,
-    highlightGlow: src.highlightGlow !== false,
-    contrast: src.contrast === 'high' ? 'high' : 'soft',
     portraitDefaultTab,
     portraitGap,
     portraitShowCaptions: Boolean(src.portraitShowCaptions),
@@ -73,25 +61,9 @@ module.exports = defineMelunePlugin({
           showTileCaptions: prefs.showTileCaptions,
           rimGlow: prefs.rimGlow,
           autoRecenter: prefs.autoRecenter,
-          contrast: prefs.contrast,
-          highlightGlow: prefs.highlightGlow,
           portraitGap: prefs.portraitGap,
           portraitShowCaptions: prefs.portraitShowCaptions,
           portraitDefaultTab: prefs.portraitDefaultTab,
-        },
-      });
-
-      ctx.registerLyricStyle({
-        id: 'folia',
-        label: 'Folia 排版',
-        shortLabel: 'Folia',
-        engine: 'folia-editorial',
-        options: {
-          variant: prefs.lyricVariant,
-          fontScale: prefs.fontScale,
-          highlightGlow: prefs.highlightGlow,
-          contrast: prefs.contrast,
-          showBackgroundPill: prefs.contrast === 'high' || prefs.lyricVariant === 'editorial',
         },
       });
     }
@@ -104,28 +76,19 @@ module.exports = defineMelunePlugin({
     }
 
     registerCapabilities();
-    ctx.log('info', `封面视界 v2.0.0 已就绪 (variant=${prefs.lyricVariant}, gap=${prefs.tileGap}px)`);
+    ctx.log('info', `封面视界 v2.1.0 已就绪 (tab=${prefs.activeUiTab}, gap=${prefs.tileGap}px)`);
 
     ctx.registerPanel({
       getBadge() {
-        const curLyric = ctx.ui.getLyricStyle ? ctx.ui.getLyricStyle() : 'karaoke';
-        return curLyric === 'folia'
-          ? { text: 'Folia 视觉生效', tone: 'accent' }
-          : { text: 'v2.0.0 就绪', tone: 'success' };
+        const curStage = ctx.ui.getLandscapeStage ? ctx.ui.getLandscapeStage() : 'studio';
+        return curStage === 'mosaic'
+          ? { text: '矩阵生效', tone: 'accent' }
+          : { text: 'v2.1.0 就绪', tone: 'success' };
       },
 
       render() {
-        const activeLyric = ctx.ui.getLyricStyle ? ctx.ui.getLyricStyle() : 'karaoke';
         const activeStage = ctx.ui.getLandscapeStage ? ctx.ui.getLandscapeStage() : 'studio';
-        const isFoliaLyric = activeLyric === 'folia';
         const isMosaicDefault = activeStage === 'mosaic';
-
-        const variantLabel =
-          prefs.lyricVariant === 'poster'
-            ? '诗集居中'
-            : prefs.lyricVariant === 'editorial'
-              ? '杂志聚焦'
-              : '经典律动';
 
         const sections = [
           {
@@ -136,7 +99,6 @@ module.exports = defineMelunePlugin({
                 value: prefs.activeUiTab,
                 action: 'switchUiTab',
                 options: [
-                  { id: 'lyrics', label: 'Folia 歌词' },
                   { id: 'portrait', label: '竖版视界' },
                   { id: 'landscape', label: '横版矩阵' },
                 ],
@@ -145,62 +107,7 @@ module.exports = defineMelunePlugin({
           },
         ];
 
-        if (prefs.activeUiTab === 'lyrics') {
-          sections.push(
-            {
-              blocks: [
-                {
-                  type: 'hero-banner',
-                  title: 'Folia 动能大字歌词',
-                  subtitle: '对标 folia-style 视觉风格，竖屏播放页与横屏沉浸台同步生效',
-                  badge: isFoliaLyric ? '已启用' : '未启用',
-                  tone: 'indigo',
-                  stats: [
-                    { label: '当前歌词样式', value: isFoliaLyric ? 'Folia' : '系统默认' },
-                    { label: '视觉风格', value: variantLabel },
-                    { label: '字体比例', value: `${prefs.fontScale}×` },
-                  ],
-                  primaryAction: {
-                    label: isFoliaLyric ? '还原逐字扫光' : '立即全局启用 Folia 歌词',
-                    action: 'toggleFoliaLyric',
-                  },
-                },
-              ],
-            },
-            {
-              title: '歌词排布与视觉风格',
-              blocks: [
-                {
-                  type: 'filter-chips',
-                  title: 'Folia 视觉引擎模式（竖版+横版同步）',
-                  items: [
-                    { id: 'v-classic', label: '经典散落律动', active: prefs.lyricVariant === 'classic', action: 'setLyricVariant', payload: { variant: 'classic' } },
-                    { id: 'v-poster', label: '诗集居中大字', active: prefs.lyricVariant === 'poster', action: 'setLyricVariant', payload: { variant: 'poster' } },
-                    { id: 'v-editorial', label: '聚焦杂志列表', active: prefs.lyricVariant === 'editorial', action: 'setLyricVariant', payload: { variant: 'editorial' } },
-                  ],
-                },
-                {
-                  type: 'filter-chips',
-                  title: '对比强度与字号缩放',
-                  items: [
-                    { id: 'c-soft', label: '柔和渐隐', active: prefs.contrast === 'soft', action: 'setContrast', payload: { contrast: 'soft' } },
-                    { id: 'c-high', label: '高对比高亮', active: prefs.contrast === 'high', action: 'setContrast', payload: { contrast: 'high' } },
-                    { id: 'fs-1', label: '标准 1.0×', active: prefs.fontScale < 1.1, action: 'setFontScale', payload: { scale: 1.0 } },
-                    { id: 'fs-15', label: '巨幕 1.15×', active: prefs.fontScale >= 1.1, action: 'setFontScale', payload: { scale: 1.15 } },
-                  ],
-                },
-                {
-                  type: 'toggle',
-                  id: 'folia-glow',
-                  label: '逐字霓虹柔光晕染',
-                  sub: '演唱字词时呈现微弹性放大与柔和光晕效果',
-                  value: prefs.highlightGlow,
-                  action: 'toggleHighlightGlow',
-                },
-              ],
-            },
-          );
-        } else if (prefs.activeUiTab === 'portrait') {
+        if (prefs.activeUiTab === 'portrait') {
           sections.push(
             {
               blocks: [
@@ -222,7 +129,7 @@ module.exports = defineMelunePlugin({
                               ? '队列'
                               : '专辑',
                     },
-                    { label: '砖块间距', value: `${prefs.portraitGap}px` },
+                    { label: '砖块间距', value: `${prefs.portraitGap === 0 ? 2 : prefs.portraitGap}px` },
                   ],
                   primaryAction: {
                     label: '立即进入竖版封面视界',
@@ -334,49 +241,18 @@ module.exports = defineMelunePlugin({
         }
 
         return {
-          subtitle: '封面视界 v2.0.0 · 停用或卸载即刻还原纯内核',
+          subtitle: '封面视界 v2.1.0 · 停用或卸载即刻还原纯内核',
           sections,
         };
       },
 
       async onAction(action, payload) {
         if (action === 'switchUiTab') {
-          await savePrefs({ activeUiTab: String(payload?.id || payload?.value || 'lyrics') });
-          return;
-        }
-        if (action === 'toggleFoliaLyric') {
-          const cur = ctx.ui.getLyricStyle ? ctx.ui.getLyricStyle() : 'karaoke';
-          const next = cur === 'folia' ? 'karaoke' : 'folia';
-          ctx.ui.setLyricStyle?.(next);
-          ctx.ui.toast(next === 'folia' ? '已全局开启 Folia 动能歌词样式' : '已还原逐字扫光歌词');
-          return;
-        }
-        if (action === 'setLyricVariant') {
-          const v = String(payload?.variant || 'classic');
-          await savePrefs({ lyricVariant: v });
-          ctx.ui.setLyricStyle?.('folia');
-          ctx.ui.toast(
-            v === 'poster'
-              ? '已切换为 Folia 诗集居中大字并开启歌词样式'
-              : v === 'editorial'
-                ? '已切换为 Folia 聚焦杂志列表并开启歌词样式'
-                : '已切换为 Folia 经典散落律动并开启歌词样式',
-          );
-          return;
-        }
-        if (action === 'setFontScale') {
-          await savePrefs({ fontScale: Number(payload?.scale) >= 1.1 ? 1.15 : 1.0 });
-          ctx.ui.toast(prefs.fontScale >= 1.1 ? '歌词显示比例：巨幕 1.15×' : '歌词显示比例：标准 1.0×');
-          return;
-        }
-        if (action === 'setContrast') {
-          await savePrefs({ contrast: payload?.contrast === 'high' ? 'high' : 'soft' });
-          ctx.ui.toast(prefs.contrast === 'high' ? '已开启高对比高亮' : '已切换柔和渐隐');
-          return;
-        }
-        if (action === 'toggleHighlightGlow') {
-          await savePrefs({ highlightGlow: !prefs.highlightGlow });
-          ctx.ui.toast(prefs.highlightGlow ? '已开启逐字柔光晕染' : '已关闭逐字光晕');
+          const picked =
+            (payload && payload.value) ||
+            (payload && payload.id && payload.id !== 'folia-ui-tab' ? payload.id : '') ||
+            'portrait';
+          await savePrefs({ activeUiTab: String(picked) });
           return;
         }
         if (action === 'openPortraitCoverWall') {

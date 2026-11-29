@@ -1,8 +1,8 @@
 /**
- * melune-folia (Folia 视界) — v1.1.0
+ * melune-folia (Folia 视界) — v1.2.0
  *
  * Official melune-ext/v1 visual extension that decouples the 2D Folia Mosaic
- * landscape stage and Folia Editorial lyrics preset from core.
+ * (portrait + landscape) and Folia Editorial lyrics preset from core.
  */
 
 const STORAGE_KEY = 'folia.prefs.v1';
@@ -126,6 +126,12 @@ module.exports = defineMelunePlugin({
                       action: 'previewLandscapeMosaic',
                       variant: 'primary',
                     },
+                    {
+                      id: 'open-portrait-wall',
+                      label: '进入竖版封面视界',
+                      action: 'openPortraitCoverWall',
+                      variant: 'secondary',
+                    },
                   ],
                 },
               ],
@@ -214,6 +220,14 @@ module.exports = defineMelunePlugin({
           } else {
             ctx.ui.setLandscapeStage?.('mosaic');
             ctx.ui.toast('已设为默认封面矩阵，旋转至横屏即可体验');
+          }
+          return;
+        }
+        if (action === 'openPortraitCoverWall') {
+          if (typeof ctx.ui.openPortraitCoverWall === 'function') {
+            ctx.ui.openPortraitCoverWall('queue');
+          } else {
+            ctx.ui.toast('请将弥音客户端升级至 v2.6.4-beta.1+ 以体验竖版封面视界');
           }
           return;
         }

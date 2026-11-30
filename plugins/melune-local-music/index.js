@@ -184,18 +184,50 @@ function buildLocalPlayableSong(track, enrichment, cleanFilenameEnabled, sharedC
   };
 }
 
+function normalizeFolderRule(raw) {
+  return String(raw || '')
+    .replace(/\\/g, '/')
+    .trim()
+    .replace(/^\/+|\/+$/g, '');
+}
+
+function normalizeFolderArray(arr) {
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of arr) {
+    const clean = normalizeFolderRule(item);
+    const key = clean.toLowerCase();
+    if (clean && !seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 module.exports = defineMelunePlugin({
   async setup(ctx) {
     let prefs = await ctx.storage.get(STORAGE_PREFS_KEY, {
       filterShort: true,
       cleanFilename: true,
       autoEnrichOnScan: false,
+      folderFilterMode: 'smart',
+      excludeRecordings: true,
+      selectedFolders: [],
+      customFolders: [],
+      excludedFolders: [],
     });
     if (!prefs || typeof prefs !== 'object') prefs = {};
     prefs = {
       filterShort: typeof prefs.filterShort === 'boolean' ? prefs.filterShort : true,
       cleanFilename: typeof prefs.cleanFilename === 'boolean' ? prefs.cleanFilename : true,
       autoEnrichOnScan: Boolean(prefs.autoEnrichOnScan),
+      folderFilterMode: prefs.folderFilterMode === 'custom' ? 'custom' : 'smart',
+      excludeRecordings: typeof prefs.excludeRecordings === 'boolean' ? prefs.excludeRecordings : true,
+      selectedFolders: normalizeFolderArray(prefs.selectedFolders),
+      customFolders: normalizeFolderArray(prefs.customFolders),
+      excludedFolders: normalizeFolderArray(prefs.excludedFolders),
     };
 
     let enrichMap = await ctx.storage.get(STORAGE_ENRICH_MAP_KEY, {});
@@ -447,7 +479,19 @@ module.exports = defineMelunePlugin({
           return;
         }
         const minDurationSec = prefs.filterShort ? 15 : 0;
-        const res = await ctx.media.scanLocalAudio({ minDurationSec, limit: 2000 });
+        const includeFolders = prefs.folderFilterMode === 'custom'
+          ? normalizeFolderArray([...prefs.selectedFolders, ...prefs.customFolders])
+          : [];
+        const excludeFolders = prefs.folderFilterMode === 'smart'
+          ? normalizeFolderArray(prefs.excludedFolders)
+          : [];
+        const res = await ctx.media.scanLocalAudio({
+          minDurationSec,
+          limit: 2000,
+          excludeRecordings: Boolean(prefs.excludeRecordings),
+          includeFolders,
+          excludeFolders,
+        });
         hasPermission = Boolean(res && res.granted);
         tracks = Array.isArray(res && res.tracks) ? res.tracks : [];
         folders = Array.isArray(res && res.folders) ? res.folders : [];
@@ -956,6 +1000,121 @@ module.exports = defineMelunePlugin({
             });
           }
         } else {
+          const allFolderEntries = [];
+          const seenPaths = new Set();
+          for (const f of folders) {
+            const p = normalizeFolderRule((f && (f.path || f.name)) || '');
+            if (!p || seenPaths.has(p.toLowerCase())) continue;
+            seenPaths.add(p.toLowerCase());
+            allFolderEntries.push({
+              path: p,
+              name: String((f && f.name) || p),
+              count: Number((f && f.count) || 0),
+              isRecordingLike: Boolean(f && f.isRecordingLike),
+              isRecommendedMusic: Boolean(f && f.isRecommendedMusic),
+            });
+          }
+          for (const cp of prefs.customFolders) {
+            if (!seenPaths.has(cp.toLowerCase())) {
+              seenPaths.add(cp.toLowerCase());
+              allFolderEntries.push({
+                path: cp,
+                name: cp,
+                count: 0,
+                isRecordingLike: false,
+                isRecommendedMusic: true,
+              });
+            }
+          }
+
+          const excludedSet = new Set(prefs.excludedFolders.map((x) => x.toLowerCase()));
+          const selectedSet = new Set([...prefs.selectedFolders, ...prefs.customFolders].map((x) => x.toLowerCase()));
+          const folderToggleBlocks = allFolderEntries.map((f) => {
+            const lower = f.path.toLowerCase();
+            const isChecked = prefs.folderFilterMode === 'custom'
+              ? selectedSet.has(lower)
+              : !excludedSet.has(lower) && !(prefs.excludeRecordings && f.isRecordingLike);
+            const tag = f.isRecordingLike
+              ? '疑似录音/提示音'
+              : f.isRecommendedMusic
+                ? '推荐音乐目录'
+                : '本机目录';
+            return {
+              type: 'toggle',
+              id: `folder:${f.path}`,
+              label: f.path === f.name ? f.name : `${f.name} · ${f.path}`,
+              sub: `${f.count} 首 · ${tag}`,
+              value: isChecked,
+              action: 'toggleFolderRule',
+              payload: { path: f.path, isRecordingLike: f.isRecordingLike },
+            };
+          });
+
+          sections.push({
+            title: '扫描目录与防录音过滤',
+            blocks: [
+              {
+                type: 'segmented',
+                id: 'folderFilterMode',
+                value: prefs.folderFilterMode,
+                action: 'setFolderFilterMode',
+                options: [
+                  { id: 'smart', label: '智能音乐过滤（推荐）' },
+                  { id: 'custom', label: '仅扫指定目录' },
+                ],
+              },
+              ...(prefs.folderFilterMode === 'smart'
+                ? [
+                    {
+                      type: 'toggle',
+                      id: 'excludeRecordings',
+                      label: '自动排除手机录音与通讯语音',
+                      sub: '屏蔽 Recordings / SoundRecorder / 通话录音 / 微信QQ语音及闹钟铃声',
+                      value: prefs.excludeRecordings,
+                      action: 'toggleExcludeRecordings',
+                    },
+                  ]
+                : [
+                    {
+                      type: 'notice',
+                      tone: selectedSet.size > 0 ? 'info' : 'warning',
+                      text:
+                        selectedSet.size > 0
+                          ? `当前仅扫描已选中的 ${selectedSet.size} 个目录（彻底隔离手机其他杂音文件）。`
+                          : '请在下方勾选至少 1 个音乐目录，或手动添加指定路径后再点重扫。',
+                    },
+                  ]),
+              {
+                type: 'text-input',
+                id: 'customFolderInput',
+                label: '手动添加指定目录',
+                value: '',
+                placeholder: '例如 Music/HiRes 或 Netease/CloudMusic',
+                submitLabel: '添加目录',
+                action: 'addCustomFolder',
+              },
+              ...folderToggleBlocks,
+              {
+                type: 'button-row',
+                buttons: [
+                  {
+                    id: 'rescanFiltered',
+                    label: scanning ? '正在扫描…' : '按目录规则重扫',
+                    action: 'scanNow',
+                    variant: 'primary',
+                    disabled: scanning,
+                  },
+                  {
+                    id: 'resetFolderRules',
+                    label: '恢复默认智能过滤',
+                    action: 'resetFolderRules',
+                    variant: 'secondary',
+                  },
+                ],
+              },
+            ],
+          });
+
           sections.push({
             title: '扫描与清洗规则',
             blocks: [
@@ -1138,6 +1297,82 @@ module.exports = defineMelunePlugin({
         }
         if (action === 'toggleAutoEnrich') {
           await savePrefs({ autoEnrichOnScan: !prefs.autoEnrichOnScan });
+          return;
+        }
+        if (action === 'setFolderFilterMode') {
+          const picked = String((payload && (payload.value || payload.id)) || '');
+          const nextMode = picked === 'custom' ? 'custom' : 'smart';
+          let nextSelected = prefs.selectedFolders;
+          if (nextMode === 'custom' && nextSelected.length === 0 && folders.length > 0) {
+            nextSelected = folders
+              .filter((f) => f && !f.isRecordingLike && (f.isRecommendedMusic || Number(f.count || 0) >= 3))
+              .map((f) => normalizeFolderRule(f.path || f.name))
+              .filter(Boolean);
+          }
+          await savePrefs({ folderFilterMode: nextMode, selectedFolders: normalizeFolderArray(nextSelected) });
+          if (hasPermission) await performScan(false);
+          return;
+        }
+        if (action === 'toggleExcludeRecordings') {
+          await savePrefs({ excludeRecordings: !prefs.excludeRecordings });
+          ctx.ui.toast(prefs.excludeRecordings ? '已开启录音与提示音排除' : '已关闭自动排除录音');
+          if (hasPermission) await performScan(false);
+          return;
+        }
+        if (action === 'toggleFolderRule') {
+          const rawId = String((payload && payload.id) || '');
+          const targetPath = normalizeFolderRule(
+            (payload && payload.path) || (rawId.startsWith('folder:') ? rawId.slice('folder:'.length) : rawId),
+          );
+          if (!targetPath) return;
+          const lower = targetPath.toLowerCase();
+          if (prefs.folderFilterMode === 'custom') {
+            const exists = prefs.selectedFolders.some((p) => p.toLowerCase() === lower) ||
+              prefs.customFolders.some((p) => p.toLowerCase() === lower);
+            const nextSelected = exists
+              ? prefs.selectedFolders.filter((p) => p.toLowerCase() !== lower)
+              : normalizeFolderArray([...prefs.selectedFolders, targetPath]);
+            const nextCustom = exists
+              ? prefs.customFolders.filter((p) => p.toLowerCase() !== lower)
+              : prefs.customFolders;
+            await savePrefs({ selectedFolders: nextSelected, customFolders: nextCustom });
+          } else {
+            const isExcluded = prefs.excludedFolders.some((p) => p.toLowerCase() === lower);
+            const nextExcluded = isExcluded
+              ? prefs.excludedFolders.filter((p) => p.toLowerCase() !== lower)
+              : normalizeFolderArray([...prefs.excludedFolders, targetPath]);
+            await savePrefs({ excludedFolders: nextExcluded });
+          }
+          if (hasPermission) await performScan(false);
+          return;
+        }
+        if (action === 'addCustomFolder') {
+          const rawVal = normalizeFolderRule(payload && payload.value);
+          if (!rawVal) {
+            ctx.ui.toast('请输入有效的相对目录名（如 Music/HiRes）');
+            return;
+          }
+          const nextCustom = normalizeFolderArray([...prefs.customFolders, rawVal]);
+          const nextSelected = normalizeFolderArray([...prefs.selectedFolders, rawVal]);
+          await savePrefs({
+            folderFilterMode: 'custom',
+            customFolders: nextCustom,
+            selectedFolders: nextSelected,
+          });
+          ctx.ui.toast(`已加入指定扫描目录：${rawVal}`);
+          if (hasPermission) await performScan(false);
+          return;
+        }
+        if (action === 'resetFolderRules') {
+          await savePrefs({
+            folderFilterMode: 'smart',
+            excludeRecordings: true,
+            selectedFolders: [],
+            customFolders: [],
+            excludedFolders: [],
+          });
+          ctx.ui.toast('已恢复默认智能目录过滤');
+          if (hasPermission) await performScan(false);
           return;
         }
         if (action === 'clearEnrichCache') {

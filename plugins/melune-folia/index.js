@@ -1,5 +1,5 @@
 /**
- * melune-folia (封面视界) — v2.1.0
+ * melune-folia (封面视界) — v2.2.0
  *
  * Official melune-ext/v1 visual extension with 2 focused Cover Wall modes:
  * 1) 竖版视界 (歌单 | 专辑 | 歌手 | 在播队列 infinite brick wall)
@@ -76,14 +76,14 @@ module.exports = defineMelunePlugin({
     }
 
     registerCapabilities();
-    ctx.log('info', `封面视界 v2.1.0 已就绪 (tab=${prefs.activeUiTab}, gap=${prefs.tileGap}px)`);
+    ctx.log('info', `封面视界 v2.2.0 已就绪 (tab=${prefs.activeUiTab}, gap=${prefs.tileGap}px)`);
 
     ctx.registerPanel({
       getBadge() {
         const curStage = ctx.ui.getLandscapeStage ? ctx.ui.getLandscapeStage() : 'studio';
         return curStage === 'mosaic'
           ? { text: '矩阵生效', tone: 'accent' }
-          : { text: 'v2.1.0 就绪', tone: 'success' };
+          : { text: 'v2.2.0 就绪', tone: 'success' };
       },
 
       render() {
@@ -114,8 +114,8 @@ module.exports = defineMelunePlugin({
                 {
                   type: 'hero-banner',
                   title: '全屏竖版「封面视界」',
-                  subtitle: '支持单手四向惯性拖拽，点击专辑直达专辑页、歌单直达歌单页、歌手直达主页',
-                  badge: '120Hz 砖墙',
+                  subtitle: 'Apple Watch 球面蜂窝零重叠歌手簇 + 290ms 弹簧跨页动效，支持四向惯性拖拽',
+                  badge: '120Hz 视界',
                   tone: 'rose',
                   stats: [
                     {

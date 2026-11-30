@@ -595,30 +595,28 @@ module.exports = defineMelunePlugin({
         const curTrack = ctx.player.getCurrentTrack();
         const curId = curTrack ? String(curTrack.id || '') : '';
         let identifiedCount = 0;
-        let lowConfCount = 0;
         for (const t of tracks) {
           const en = enrichMap[t.id];
           if (en && en.hash) {
             identifiedCount += 1;
-            if (Number(en.score || 100) < 62) lowConfCount += 1;
           }
         }
         const pendingCount = Math.max(0, tracks.length - identifiedCount);
 
         if (!hasPermission && !tracks.length) {
           return {
-            subtitle: '本地离线无损直放 · 智能识曲补全词图',
+            subtitle: '本地离线无损直放 · 特定目录精准过滤',
             sections: [
               {
                 blocks: [
                   {
                     type: 'hero-banner',
-                    title: '开启本机音乐库',
-                    subtitle: '通过系统只读媒体库索引本机 FLAC / MP3 / WAV 音频，绝不改动设备原始文件。',
-                    badge: '只读安全',
+                    title: '开启本地音乐播放',
+                    subtitle: '通过系统只读媒体库播放本机 FLAC / WAV / MP3 音频，默认自动避开录音文件。',
+                    badge: '只读直放',
                     tone: 'indigo',
                     primaryAction: {
-                      label: scanning ? '正在申请并扫描…' : '授权读取音频并扫描',
+                      label: scanning ? '正在扫描目录…' : '授权读取音频并扫描',
                       action: 'scanNow',
                       loading: scanning,
                     },
@@ -629,18 +627,18 @@ module.exports = defineMelunePlugin({
           };
         }
 
+        const safeTab = mainTab === 'settings' ? 'settings' : 'library';
         const sections = [
           {
             blocks: [
               {
                 type: 'segmented',
                 id: 'mainTab',
-                value: mainTab,
+                value: safeTab,
                 action: 'switchMainTab',
                 options: [
-                  { id: 'library', label: '曲库', badge: tracks.length ? String(tracks.length) : undefined },
-                  { id: 'identify', label: '识曲', badge: pendingCount ? String(pendingCount) : undefined },
-                  { id: 'settings', label: '设置' },
+                  { id: 'library', label: '本地音乐', badge: tracks.length ? String(tracks.length) : undefined },
+                  { id: 'settings', label: '目录与设置' },
                 ],
               },
             ],
@@ -649,8 +647,57 @@ module.exports = defineMelunePlugin({
 
         const caches = computeGroupCaches();
 
-        if (mainTab === 'library') {
-          if (activeGroup) {
+        if (safeTab === 'library') {
+          const editingTrack = editingTrackId ? tracks.find((t) => t.id === editingTrackId) : null;
+          if (editingTrack) {
+            const localDur = Number(editingTrack.duration || 0);
+            sections.push({
+              title: '为当前本地歌曲配对封面与歌词',
+              blocks: [
+                {
+                  type: 'hero-banner',
+                  title: editingTrack.title || editingTrack.fileName,
+                  subtitle: `${editingTrack.artist || '未知歌手'} · ${formatDuration(localDur)} · ${editingTrack.folder || '本机目录'}`,
+                  badge: enrichMap[editingTrack.id] ? '已配词图' : '本机原标',
+                  tone: 'indigo',
+                  primaryAction: { label: '返回本地音乐', action: 'closeManualFix' },
+                  secondaryAction: enrichMap[editingTrack.id]
+                    ? { label: '还原原始信息', action: 'clearSingleEnrich', payload: { trackId: editingTrack.id } }
+                    : undefined,
+                },
+                {
+                  type: 'search-bar',
+                  id: 'manualQuery',
+                  placeholder: '输入更准确的 歌名 - 歌手 搜封面歌词…',
+                  value: manualQuery,
+                  submitLabel: manualSearching ? '搜索中' : '搜候选',
+                  action: 'runManualSearch',
+                  clearAction: 'runManualSearch',
+                },
+                {
+                  type: 'track-list',
+                  title: manualCandidates.length ? '点选一首绑定高清封面与歌词（音频仍直放本机原文件）' : undefined,
+                  emptyText: manualSearching ? '正在搜索匹配结果…' : '暂无候选结果，可尝试更换关键词',
+                  items: manualCandidates.map((cand, cidx) => {
+                    const cDur = Number(cand.duration || 0);
+                    const durDiff = localDur > 0 && cDur > 0 ? Math.abs(localDur - cDur) : 99;
+                    return {
+                      id: `${cand.hash || cidx}`,
+                      title: cand.title || '未知歌曲',
+                      artist: cand.artist || '未知歌手',
+                      album: cand.album || '',
+                      coverUrl: cand.coverUrl || '',
+                      badge: durDiff <= 4 ? '时长吻合' : `${formatDuration(cDur)}`,
+                      badgeTone: durDiff <= 4 ? 'success' : 'muted',
+                      durationText: formatDuration(cDur),
+                      action: 'bindManualCandidate',
+                      payload: { index: cidx },
+                    };
+                  }),
+                },
+              ],
+            });
+          } else if (activeGroup) {
             const scoped = getScopedLibraryTracks();
             const groupCover = scoped.length ? getSharedCoverForTrack(scoped[0], caches) : '';
             sections.push({
@@ -661,7 +708,7 @@ module.exports = defineMelunePlugin({
                   subtitle: `${activeGroup.kind === 'artist' ? '歌手' : activeGroup.kind === 'album' ? '专辑' : '目录'} · ${scoped.length} 首本地曲目`,
                   badge: activeGroup.kind === 'folder' ? '目录' : '合集',
                   tone: 'accent',
-                  primaryAction: { label: '播放此合集', action: 'playFiltered', disabled: !scoped.length },
+                  primaryAction: { label: '播放全部', action: 'playFiltered', disabled: !scoped.length },
                   secondaryAction: { label: '返回全部类别', action: 'clearActiveGroup' },
                 },
               ],
@@ -674,22 +721,23 @@ module.exports = defineMelunePlugin({
                   items: scoped.slice(0, visibleLimit).map((t, idx) => {
                     const en = enrichMap[t.id];
                     const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
+                    const isLossless = /^(FLAC|WAV|APE|ALAC|DSD)$/i.test(t.format || '');
                     return {
                       id: t.id,
                       title: meta.title,
                       artist: meta.artist,
-                      album: t.format || '',
+                      album: t.album || t.folder || '',
                       coverUrl: getSharedCoverForTrack(t, caches),
-                      badge: meta.hasMatch ? '已识曲' : '原标',
-                      badgeTone: meta.hasMatch ? 'success' : 'muted',
+                      badge: t.format || undefined,
+                      badgeTone: isLossless ? 'accent' : 'muted',
                       durationText: formatDuration(t.duration),
                       active: curId === t.id,
                       action: 'playFilteredAt',
                       payload: { index: idx },
                       secondaryAction: {
-                        label: singleBusyId === t.id ? '匹配中' : meta.hasMatch ? '纠错' : '识曲',
-                        icon: meta.hasMatch ? 'search' : 'wand',
-                        action: meta.hasMatch ? 'openManualFix' : 'identifySingle',
+                        label: singleBusyId === t.id ? '匹配中' : '配词图',
+                        icon: 'search',
+                        action: 'openManualFix',
                         payload: { trackId: t.id },
                       },
                     };
@@ -702,20 +750,48 @@ module.exports = defineMelunePlugin({
               blocks: [
                 {
                   type: 'hero-banner',
-                  title: '本机无损曲库',
-                  subtitle: lastScannedAt ? `最近扫描 ${lastScannedAt}` : '离线直放本机音源 · 云端同步词图',
-                  badge: tracks.length ? `${identifiedCount}/${tracks.length} 已识曲` : '待扫描',
+                  title: '本机无损音乐库',
+                  subtitle: lastScannedAt
+                    ? `最近扫描 ${lastScannedAt} · ${folders.length} 个有效目录`
+                    : '100% 离线直放设备本地音频，不走网盘流量',
+                  badge: tracks.length ? `${tracks.length} 首曲目` : '待扫描',
                   tone: 'indigo',
                   stats: [
-                    { label: '全部歌曲', value: `${tracks.length}` },
-                    { label: '歌手数', value: `${caches.artists.length}` },
-                    { label: '专辑数', value: `${caches.albums.length}` },
+                    { label: '歌曲', value: `${tracks.length}` },
+                    { label: '歌手', value: `${caches.artists.length}` },
+                    { label: '目录', value: `${folders.length}` },
                   ],
                   primaryAction: { label: '播放全部', action: 'playFiltered', disabled: !tracks.length },
-                  secondaryAction: { label: scanning ? '扫描中…' : '扫描本机', action: 'scanNow', loading: scanning },
+                  secondaryAction: { label: scanning ? '扫描中…' : '扫描刷新', action: 'scanNow', loading: scanning },
                 },
               ],
             });
+
+            if (enriching) {
+              sections.push({
+                blocks: [
+                  {
+                    type: 'progress',
+                    label: '正在悄悄补全封面与歌词',
+                    current: enrichDone,
+                    total: enrichTotal,
+                    detail: `已匹配 ${enrichMatched} 首`,
+                  },
+                  {
+                    type: 'button-row',
+                    buttons: [
+                      {
+                        id: 'stopEnrichBtn',
+                        label: '停止补全',
+                        action: 'stopEnrich',
+                        variant: 'secondary',
+                        allowWhileBusy: true,
+                      },
+                    ],
+                  },
+                ],
+              });
+            }
 
             sections.push({
               blocks: [
@@ -731,7 +807,7 @@ module.exports = defineMelunePlugin({
                 {
                   type: 'search-bar',
                   id: 'libSearch',
-                  placeholder: libraryCategory === 'artists' ? '筛选歌手…' : libraryCategory === 'albums' ? '筛选专辑…' : '搜歌名、歌手或目录…',
+                  placeholder: libraryCategory === 'artists' ? '筛选歌手…' : libraryCategory === 'albums' ? '筛选专辑…' : '搜本地歌名、歌手或目录…',
                   value: searchKeyword,
                   submitLabel: '筛选',
                   action: 'setSearchKeyword',
@@ -741,40 +817,34 @@ module.exports = defineMelunePlugin({
             });
 
             if (libraryCategory === 'songs') {
+              libraryStatusFilter = 'all';
               const filtered = getScopedLibraryTracks();
               const shown = filtered.slice(0, visibleLimit);
               sections.push({
                 blocks: [
                   {
-                    type: 'filter-chips',
-                    items: [
-                      { id: 'st-all', label: '全部状态', active: libraryStatusFilter === 'all', action: 'setLibStatus', payload: { status: 'all' } },
-                      { id: 'st-matched', label: '已配齐词图', count: identifiedCount, active: libraryStatusFilter === 'matched', action: 'setLibStatus', payload: { status: 'matched' } },
-                      { id: 'st-pending', label: '待识曲', count: pendingCount, active: libraryStatusFilter === 'pending', action: 'setLibStatus', payload: { status: 'pending' } },
-                    ],
-                  },
-                  {
                     type: 'track-list',
-                    emptyText: tracks.length ? '未找到匹配当前筛选的歌曲' : '点击上方「扫描本机」发现本地音频',
+                    emptyText: tracks.length ? '未找到匹配的本地歌曲' : '点击上方「扫描刷新」加载本地音乐',
                     items: shown.map((t, idx) => {
                       const en = enrichMap[t.id];
                       const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
+                      const isLossless = /^(FLAC|WAV|APE|ALAC|DSD)$/i.test(t.format || '');
                       return {
                         id: t.id,
                         title: meta.title,
                         artist: meta.artist,
-                        album: meta.album,
+                        album: meta.album || t.folder || '',
                         coverUrl: getSharedCoverForTrack(t, caches),
-                        badge: meta.hasMatch ? t.format || '已识曲' : '待识曲',
-                        badgeTone: meta.hasMatch ? 'success' : 'warning',
+                        badge: t.format || undefined,
+                        badgeTone: isLossless ? 'accent' : 'muted',
                         durationText: formatDuration(t.duration),
                         active: curId === t.id,
                         action: 'playFilteredAt',
                         payload: { index: idx },
                         secondaryAction: {
-                          label: singleBusyId === t.id ? '识别中' : meta.hasMatch ? '重配' : '识曲',
-                          icon: meta.hasMatch ? 'refresh' : 'wand',
-                          action: meta.hasMatch ? 'openManualFix' : 'identifySingle',
+                          label: '配词图',
+                          icon: 'search',
+                          action: 'openManualFix',
                           payload: { trackId: t.id },
                         },
                       };
@@ -789,6 +859,21 @@ module.exports = defineMelunePlugin({
                               id: 'more',
                               label: `加载更多曲目（剩余 ${filtered.length - shown.length} 首）`,
                               action: 'showMoreTracks',
+                              variant: 'secondary',
+                            },
+                          ],
+                        },
+                      ]
+                    : []),
+                  ...(!enriching && pendingCount > 0
+                    ? [
+                        {
+                          type: 'button-row',
+                          buttons: [
+                            {
+                              id: 'quietEnrich',
+                              label: `可选：为 ${pendingCount} 首无封面曲目补全词图`,
+                              action: 'enrichPending',
                               variant: 'secondary',
                             },
                           ],
@@ -871,133 +956,6 @@ module.exports = defineMelunePlugin({
                 ],
               });
             }
-          }
-        } else if (mainTab === 'identify') {
-          const editingTrack = editingTrackId ? tracks.find((t) => t.id === editingTrackId) : null;
-          if (editingTrack) {
-            const localDur = Number(editingTrack.duration || 0);
-            sections.push({
-              title: '单曲精准纠错工作台',
-              blocks: [
-                {
-                  type: 'hero-banner',
-                  title: editingTrack.fileName || editingTrack.title,
-                  subtitle: `本地时长 ${formatDuration(localDur)} · ${editingTrack.folder || '本机目录'}`,
-                  badge: enrichMap[editingTrack.id] ? '已有绑定' : '待匹配',
-                  tone: 'rose',
-                  primaryAction: { label: '返回识曲列表', action: 'closeManualFix' },
-                  secondaryAction: enrichMap[editingTrack.id]
-                    ? { label: '清除并还原原标', action: 'clearSingleEnrich', payload: { trackId: editingTrack.id } }
-                    : undefined,
-                },
-                {
-                  type: 'search-bar',
-                  id: 'manualQuery',
-                  placeholder: '输入更准确的 歌名 - 歌手 搜曲库…',
-                  value: manualQuery,
-                  submitLabel: manualSearching ? '搜索中' : '搜候选',
-                  action: 'runManualSearch',
-                  clearAction: 'runManualSearch',
-                },
-                {
-                  type: 'track-list',
-                  title: manualCandidates.length ? '点选最接近的一首即可绑定封面与逐字歌词' : undefined,
-                  emptyText: manualSearching ? '正在检索酷狗曲库候选…' : '暂无候选结果，可尝试简化歌名关键词',
-                  items: manualCandidates.map((cand, cidx) => {
-                    const cDur = Number(cand.duration || 0);
-                    const durDiff = localDur > 0 && cDur > 0 ? Math.abs(localDur - cDur) : 99;
-                    return {
-                      id: `${cand.hash || cidx}`,
-                      title: cand.title || '未知歌曲',
-                      artist: cand.artist || '未知歌手',
-                      album: cand.album || '',
-                      coverUrl: cand.coverUrl || '',
-                      badge: durDiff <= 4 ? '时长吻合' : `${formatDuration(cDur)}`,
-                      badgeTone: durDiff <= 4 ? 'success' : 'muted',
-                      durationText: formatDuration(cDur),
-                      action: 'bindManualCandidate',
-                      payload: { index: cidx },
-                    };
-                  }),
-                },
-              ],
-            });
-          } else {
-            sections.push({
-              blocks: [
-                {
-                  type: 'hero-banner',
-                  title: '本地识曲引擎',
-                  subtitle: enriching
-                    ? `正在 3 路并发联网识曲，已补全 ${enrichMatched} 首`
-                    : `${pendingCount} 首待补全词图 · ${identifiedCount} 首已就绪`,
-                  badge: enriching ? '识别中' : pendingCount === 0 && tracks.length ? '已全部识别' : '待识曲',
-                  tone: 'indigo',
-                  primaryAction: enriching
-                    ? { label: '暂停识曲', action: 'stopEnrich', allowWhileBusy: true }
-                    : { label: `一键识曲待补全 (${pendingCount})`, action: 'enrichPending', disabled: !pendingCount },
-                  secondaryAction: !enriching && tracks.length
-                    ? { label: '全部重匹配', action: 'enrichForce' }
-                    : undefined,
-                },
-              ],
-            });
-
-            if (enriching) {
-              sections.push({
-                blocks: [
-                  {
-                    type: 'progress',
-                    label: '正在识别高清封面与逐字歌词',
-                    current: enrichDone,
-                    total: enrichTotal,
-                    detail: `本轮已新匹配 ${enrichMatched} 首`,
-                  },
-                ],
-              });
-            }
-
-            const list = getIdentifyTracks();
-            sections.push({
-              blocks: [
-                {
-                  type: 'filter-chips',
-                  items: [
-                    { id: 'id-pending', label: '待识曲', count: pendingCount, active: identifyFilter === 'pending', action: 'setIdentifyFilter', payload: { filter: 'pending' } },
-                    { id: 'id-matched', label: '已识曲', count: identifiedCount, active: identifyFilter === 'matched', action: 'setIdentifyFilter', payload: { filter: 'matched' } },
-                    { id: 'id-low', label: '待核对(低置信)', count: lowConfCount, active: identifyFilter === 'low', action: 'setIdentifyFilter', payload: { filter: 'low' } },
-                    { id: 'id-all', label: '全部', count: tracks.length, active: identifyFilter === 'all', action: 'setIdentifyFilter', payload: { filter: 'all' } },
-                  ],
-                },
-                {
-                  type: 'track-list',
-                  emptyText: identifyFilter === 'pending' ? '太棒了，本地歌曲均已补齐词图！' : '该分类下暂无歌曲',
-                  items: list.slice(0, 50).map((t) => {
-                    const en = enrichMap[t.id];
-                    const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
-                    const isLow = meta.hasMatch && Number(en.score || 100) < 62;
-                    return {
-                      id: t.id,
-                      title: meta.title,
-                      artist: meta.artist,
-                      album: t.fileName || '',
-                      coverUrl: getSharedCoverForTrack(t, caches),
-                      badge: !meta.hasMatch ? '待识别' : isLow ? '低置信' : '已匹配',
-                      badgeTone: !meta.hasMatch ? 'warning' : isLow ? 'accent' : 'success',
-                      durationText: formatDuration(t.duration),
-                      action: 'openManualFix',
-                      payload: { trackId: t.id },
-                      secondaryAction: {
-                        label: singleBusyId === t.id ? '识别中' : meta.hasMatch ? '手动纠错' : '自动识曲',
-                        icon: meta.hasMatch ? 'search' : 'wand',
-                        action: meta.hasMatch ? 'openManualFix' : 'identifySingle',
-                        payload: { trackId: t.id },
-                      },
-                    };
-                  }),
-                },
-              ],
-            });
           }
         } else {
           const allFolderEntries = [];

@@ -1,4 +1,4 @@
-// melune-karaoke v2.0.0 (melune-ext/v1)
+// melune-karaoke v2.0.1 (melune-ext/v1)
 // Dual-engine Vocal Removal: Real-time 2048-pt STFT adaptive spectral suppressor + On-device ONNX AI separation.
 
 module.exports = defineMelunePlugin({
@@ -64,7 +64,7 @@ module.exports = defineMelunePlugin({
       if (Number.isFinite(Number(saved.bassBoostDb))) {
         state.bassBoostDb = Math.max(0, Math.min(6, Number(saved.bassBoostDb)));
       }
-      if (saved.selectedModelId === 'kara' || saved.selectedModelId === 'inst_main') {
+      if (saved.selectedModelId === 'kara' || saved.selectedModelId === 'inst_main' || saved.selectedModelId === 'custom') {
         state.selectedModelId = saved.selectedModelId;
       }
     }
@@ -271,11 +271,27 @@ module.exports = defineMelunePlugin({
         }
 
         for (const m of models) {
+          if (m.id === 'custom' && !m.downloaded && aiStatus.downloadingModelId !== 'custom') {
+            continue;
+          }
           const isDownloadingThis = aiStatus.downloadingModelId === m.id;
+          const isSelected = state.selectedModelId === m.id;
+          const statusSub = isDownloadingThis
+            ? `正在下载 · ${aiStatus.downloadPct}%`
+            : m.downloaded
+              ? `已安装 (${formatMb(m.fileBytes)})${isSelected ? ' · 当前默认模型' : ''}`
+              : `未下载 · 约 ${formatMb(m.expectedBytes)} · 国内多路加速镜像`;
+
+          aiSectionBlocks.push({
+            type: 'compact-header',
+            title: m.title,
+            subtitle: statusSub,
+          });
+
           if (isDownloadingThis) {
             aiSectionBlocks.push({
               type: 'progress',
-              label: `下载 ${m.title}`,
+              label: `正在下载 ${m.title}`,
               current: aiStatus.downloadPct,
               total: 100,
               detail: `${aiStatus.downloadPct}%`,
@@ -284,38 +300,70 @@ module.exports = defineMelunePlugin({
             aiSectionBlocks.push({
               type: 'button-row',
               buttons: [
-                { id: `cancel_dl_${m.id}`, label: '取消模型下载', action: 'cancel_model_download', variant: 'danger' },
+                {
+                  id: `cancel_dl_${m.id}`,
+                  label: '取消模型下载',
+                  action: 'cancel_model_download',
+                  variant: 'danger',
+                  allowWhileBusy: true,
+                },
+              ],
+            });
+          } else if (m.downloaded) {
+            aiSectionBlocks.push({
+              type: 'button-row',
+              buttons: [
+                {
+                  id: `select_dl_${m.id}`,
+                  label: isSelected ? '✓ 当前默认模型' : '设为默认模型',
+                  action: 'select_ai_model',
+                  payload: { modelId: m.id },
+                  variant: isSelected ? 'secondary' : 'primary',
+                  disabled: isSelected,
+                },
+                {
+                  id: `del_model_${m.id}`,
+                  label: '删除权重',
+                  action: 'delete_ai_model',
+                  payload: { modelId: m.id },
+                  variant: 'danger',
+                },
               ],
             });
           } else {
-            const isSelected = state.selectedModelId === m.id;
+            const dlLabel =
+              m.id === 'kara'
+                ? '⬇ 下载极速主唱消除版 (28.3 MB · 推荐)'
+                : m.id === 'inst_main'
+                  ? '⬇ 下载全消和声超清版 (50.3 MB)'
+                  : `⬇ 下载 ${m.title}`;
             aiSectionBlocks.push({
-              type: 'action-list',
-              items: [
+              type: 'button-row',
+              buttons: [
                 {
-                  id: `model_row_${m.id}`,
-                  title: m.title,
-                  sub: m.downloaded
-                    ? `已就绪 (${formatMb(m.fileBytes)})${isSelected ? ' · 当前默认模型' : ''}`
-                    : `未下载 · 约 ${formatMb(m.expectedBytes)} · 含国内多路镜像`,
-                  badge: m.downloaded ? (isSelected ? '使用中' : '已安装') : '未安装',
-                  action: m.downloaded ? 'select_ai_model' : 'download_ai_model',
+                  id: `dl_${m.id}`,
+                  label: dlLabel,
+                  action: 'download_ai_model',
                   payload: { modelId: m.id },
+                  variant: m.id === 'kara' ? 'primary' : 'secondary',
                 },
-                ...(m.downloaded
-                  ? [
-                      {
-                        id: `del_model_${m.id}`,
-                        title: `删除模型权重 (${m.id === 'kara' ? '28.3 MB' : '50.3 MB'})`,
-                        sub: '释放机身存储空间，随时可重新按需下载',
-                        action: 'delete_ai_model',
-                        payload: { modelId: m.id },
-                      },
-                    ]
-                  : []),
               ],
             });
           }
+        }
+
+        if (ctx.audio && typeof ctx.audio.importCustomAiKaraokeModel === 'function') {
+          aiSectionBlocks.push({
+            type: 'button-row',
+            buttons: [
+              {
+                id: 'import_custom_onnx',
+                label: '导入自研 / 本地 .onnx 模型',
+                action: 'import_custom_model',
+                variant: 'secondary',
+              },
+            ],
+          });
         }
 
         aiSectionBlocks.push({
@@ -372,7 +420,14 @@ module.exports = defineMelunePlugin({
                     },
                     {
                       label: '默认模型',
-                      value: activeModel && activeModel.downloaded ? (activeModel.id === 'kara' ? '极速版' : '全消版') : '未下载',
+                      value:
+                        activeModel && activeModel.downloaded
+                          ? activeModel.id === 'kara'
+                            ? '极速版'
+                            : activeModel.id === 'custom'
+                              ? '自定义'
+                              : '全消版'
+                          : '未下载',
                     },
                   ],
                 },
@@ -515,7 +570,24 @@ module.exports = defineMelunePlugin({
           state.selectedModelId = modelId;
           persist();
           ctx.ui.refreshPanel();
-          ctx.ui.toast(`默认 AI 模型已切换为 ${modelId === 'kara' ? '极速主唱消除版' : '全消和声超清版'}`);
+          const modelLabel =
+            modelId === 'kara' ? '极速主唱消除版' : modelId === 'custom' ? '自定义本地 ONNX 模型' : '全消和声超清版';
+          ctx.ui.toast(`默认 AI 模型已切换为 ${modelLabel}`);
+          return;
+        }
+        if (action === 'import_custom_model') {
+          if (ctx.audio && typeof ctx.audio.importCustomAiKaraokeModel === 'function') {
+            const res = await ctx.audio.importCustomAiKaraokeModel();
+            if (res && res.ok) {
+              state.selectedModelId = 'custom';
+              persist();
+              await syncAiStatus();
+              ctx.ui.refreshPanel();
+              ctx.ui.toast(`已导入自定义模型：${res.fileName || 'custom_karaoke.onnx'}`);
+            } else if (!res || !res.cancelled) {
+              ctx.ui.toast((res && res.error) || '导入自定义模型失败', 3000);
+            }
+          }
           return;
         }
         if (action === 'delete_ai_model') {

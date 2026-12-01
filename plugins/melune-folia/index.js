@@ -1,23 +1,30 @@
 /**
- * melune-folia (封面视界) — v2.2.0
+ * melune-folia (封面视界) — v3.0.0
  *
- * Official melune-ext/v1 visual extension with 2 focused Cover Wall modes:
- * 1) 竖版视界 (歌单 | 专辑 | 歌手 | 在播队列 infinite brick wall)
- * 2) 横版矩阵 (2x2 Hero Mosaic stage)
+ * Official melune-ext/v1 full visual stage package:
+ * 1) 竖版封面视界 (歌单 | 专辑 | 歌手 Apple Watch 球面蜂窝 | 在播队列)
+ * 2) 横屏舞台包: 沉浸工作台 (studio) + 2×2 封面矩阵 (mosaic) + 零闪烁 3D 封面墙 (coverflow)
+ * Disabling/uninstalling restores EchoMusic to a pure minimalist portrait core.
  */
 
-const STORAGE_KEY = 'folia.prefs.v2';
-const LEGACY_KEY = 'folia.prefs.v1';
+const STORAGE_KEY = 'folia.prefs.v3';
+const LEGACY_KEY_V2 = 'folia.prefs.v2';
+const LEGACY_KEY_V1 = 'folia.prefs.v1';
 
 const DEFAULT_PREFS = {
-  activeUiTab: 'portrait',
+  activeUiTab: 'portrait', // 'portrait' | 'landscape'
   portraitDefaultTab: 'albums',
   portraitGap: 8,
   portraitShowCaptions: false,
+  enableStudio: true,
+  enableMosaic: true,
+  enableCoverFlow: true,
   tileGap: 2,
   showTileCaptions: false,
   rimGlow: true,
   autoRecenter: true,
+  coverFlowScale: 'large', // 'large' | 'compact'
+  coverFlowSpread: 'wide', // 'wide' | 'balanced'
 };
 
 function sanitizePrefs(raw) {
@@ -37,35 +44,71 @@ function sanitizePrefs(raw) {
     portraitDefaultTab,
     portraitGap,
     portraitShowCaptions: Boolean(src.portraitShowCaptions),
+    enableStudio: src.enableStudio !== false,
+    enableMosaic: src.enableMosaic !== false,
+    enableCoverFlow: src.enableCoverFlow !== false,
     tileGap,
     showTileCaptions: Boolean(src.showTileCaptions),
     rimGlow: src.rimGlow !== false,
     autoRecenter: src.autoRecenter !== false,
+    coverFlowScale: src.coverFlowScale === 'compact' ? 'compact' : 'large',
+    coverFlowSpread: src.coverFlowSpread === 'balanced' ? 'balanced' : 'wide',
   };
 }
 
 module.exports = defineMelunePlugin({
   async setup(ctx) {
-    const legacy = await ctx.storage.get(LEGACY_KEY, null);
-    let prefs = sanitizePrefs(await ctx.storage.get(STORAGE_KEY, legacy || DEFAULT_PREFS));
+    const legacyV2 = await ctx.storage.get(LEGACY_KEY_V2, null);
+    const legacyV1 = legacyV2 || (await ctx.storage.get(LEGACY_KEY_V1, null));
+    let prefs = sanitizePrefs(await ctx.storage.get(STORAGE_KEY, legacyV1 || DEFAULT_PREFS));
 
     function registerCapabilities() {
-      ctx.registerLandscapeStage({
-        id: 'mosaic',
-        label: 'Folia 封面矩阵',
-        shortLabel: '封面矩阵',
-        engine: 'folia-canvas-mosaic',
-        opaque: true,
-        options: {
-          gap: prefs.tileGap,
-          showTileCaptions: prefs.showTileCaptions,
-          rimGlow: prefs.rimGlow,
-          autoRecenter: prefs.autoRecenter,
-          portraitGap: prefs.portraitGap,
-          portraitShowCaptions: prefs.portraitShowCaptions,
-          portraitDefaultTab: prefs.portraitDefaultTab,
-        },
-      });
+      if (typeof ctx.clearLandscapeStages === 'function') {
+        ctx.clearLandscapeStages();
+      }
+      if (prefs.enableStudio) {
+        ctx.registerLandscapeStage({
+          id: 'studio',
+          label: '沉浸工作台',
+          shortLabel: '沉浸台',
+          engine: 'landscape-studio',
+          opaque: false,
+          supportsPortraitWall: true,
+        });
+      }
+      if (prefs.enableMosaic) {
+        ctx.registerLandscapeStage({
+          id: 'mosaic',
+          label: 'Folia 封面矩阵',
+          shortLabel: '封面矩阵',
+          engine: 'folia-canvas-mosaic',
+          opaque: true,
+          supportsPortraitWall: true,
+          options: {
+            gap: prefs.tileGap,
+            showTileCaptions: prefs.showTileCaptions,
+            rimGlow: prefs.rimGlow,
+            autoRecenter: prefs.autoRecenter,
+            portraitGap: prefs.portraitGap,
+            portraitShowCaptions: prefs.portraitShowCaptions,
+            portraitDefaultTab: prefs.portraitDefaultTab,
+          },
+        });
+      }
+      if (prefs.enableCoverFlow) {
+        ctx.registerLandscapeStage({
+          id: 'coverflow',
+          label: '3D 封面墙',
+          shortLabel: '3D 封面',
+          engine: 'coverflow-3d',
+          opaque: false,
+          supportsPortraitWall: true,
+          options: {
+            coverFlowScale: prefs.coverFlowScale,
+            coverFlowSpread: prefs.coverFlowSpread,
+          },
+        });
+      }
     }
 
     async function savePrefs(nextPatch) {
@@ -76,19 +119,28 @@ module.exports = defineMelunePlugin({
     }
 
     registerCapabilities();
-    ctx.log('info', `封面视界 v2.2.0 已就绪 (tab=${prefs.activeUiTab}, gap=${prefs.tileGap}px)`);
+    ctx.log('info', `封面视界 v3.0.0 已就绪 (tab=${prefs.activeUiTab}, studio=${prefs.enableStudio}, mosaic=${prefs.enableMosaic}, coverflow=${prefs.enableCoverFlow})`);
 
     ctx.registerPanel({
       getBadge() {
         const curStage = ctx.ui.getLandscapeStage ? ctx.ui.getLandscapeStage() : 'studio';
-        return curStage === 'mosaic'
-          ? { text: '矩阵生效', tone: 'accent' }
-          : { text: 'v2.2.0 就绪', tone: 'success' };
+        if (curStage === 'mosaic' && prefs.enableMosaic) {
+          return { text: '矩阵生效', tone: 'accent' };
+        }
+        if (curStage === 'coverflow' && prefs.enableCoverFlow) {
+          return { text: '3D 封面', tone: 'accent' };
+        }
+        return { text: 'v3.0.0 就绪', tone: 'success' };
       },
 
       render() {
         const activeStage = ctx.ui.getLandscapeStage ? ctx.ui.getLandscapeStage() : 'studio';
-        const isMosaicDefault = activeStage === 'mosaic';
+        const stageName =
+          activeStage === 'mosaic'
+            ? '封面矩阵'
+            : activeStage === 'coverflow'
+              ? '3D 封面'
+              : '沉浸台';
 
         const sections = [
           {
@@ -100,7 +152,7 @@ module.exports = defineMelunePlugin({
                 action: 'switchUiTab',
                 options: [
                   { id: 'portrait', label: '竖版视界' },
-                  { id: 'landscape', label: '横版矩阵' },
+                  { id: 'landscape', label: '横屏舞台' },
                 ],
               },
             ],
@@ -114,8 +166,8 @@ module.exports = defineMelunePlugin({
                 {
                   type: 'hero-banner',
                   title: '全屏竖版「封面视界」',
-                  subtitle: 'Apple Watch 球面蜂窝零重叠歌手簇 + 290ms 弹簧跨页动效，支持四向惯性拖拽',
-                  badge: '120Hz 视界',
+                  subtitle: 'Apple Watch 球面蜂窝零重叠歌手簇 + 离屏精灵池高帧绘制，支持四向惯性拖拽',
+                  badge: '高帧视界',
                   tone: 'rose',
                   stats: [
                     {
@@ -177,30 +229,94 @@ module.exports = defineMelunePlugin({
               blocks: [
                 {
                   type: 'hero-banner',
-                  title: '横屏 2×2 封面矩阵舞台',
-                  subtitle: '居中 2×2 模糊主卡支持直观触控切歌进度、周围满铺精选队列封绘墙',
-                  badge: isMosaicDefault ? '默认舞台' : '已挂载',
+                  title: '横屏三大视觉舞台包',
+                  subtitle: '主包已解耦为纯竖屏模式；所有横屏舞台统一由本插件按需挂载，停用即隐身还原',
+                  badge: `默认：${stageName}`,
                   tone: 'emerald',
                   stats: [
+                    { label: '默认横屏舞台', value: stageName },
                     {
-                      label: '默认横屏舞台',
-                      value: isMosaicDefault ? '封面矩阵' : activeStage === 'coverflow' ? '封面墙' : '沉浸台',
+                      label: '已启用舞台',
+                      value: `${[prefs.enableStudio, prefs.enableMosaic, prefs.enableCoverFlow].filter(Boolean).length} / 3`,
                     },
-                    { label: '瓦片缝隙', value: `${prefs.tileGap}px` },
                   ],
                   primaryAction: {
-                    label: '立即横屏体验封面矩阵',
-                    action: 'previewLandscapeMosaic',
+                    label: prefs.enableMosaic ? '立即体验 2×2 封面矩阵' : '立即进入横屏舞台',
+                    action: prefs.enableMosaic ? 'previewLandscapeMosaic' : 'previewLandscapeCoverFlow',
+                    disabled: !prefs.enableStudio && !prefs.enableMosaic && !prefs.enableCoverFlow,
                   },
                   secondaryAction: {
-                    label: isMosaicDefault ? '恢复默认沉浸台' : '设为默认横屏舞台',
-                    action: 'toggleDefaultStage',
+                    label: '立即体验 3D 封面墙',
+                    action: 'previewLandscapeCoverFlow',
+                    disabled: !prefs.enableCoverFlow,
                   },
                 },
               ],
             },
             {
-              title: '横屏矩阵视觉微调',
+              title: '横屏舞台模块开关',
+              blocks: [
+                {
+                  type: 'toggle',
+                  id: 'folia-enable-studio',
+                  label: '启用横屏「沉浸工作台」',
+                  sub: '左封面黑胶转盘 + 右歌词与播控工作台',
+                  value: prefs.enableStudio,
+                  action: 'toggleStageModule',
+                  payload: { key: 'enableStudio' },
+                },
+                {
+                  type: 'toggle',
+                  id: 'folia-enable-mosaic',
+                  label: '启用横屏「2×2 封面矩阵」',
+                  sub: '居中 2×2 高光主卡 + 四周精选队列封绘墙',
+                  value: prefs.enableMosaic,
+                  action: 'toggleStageModule',
+                  payload: { key: 'enableMosaic' },
+                },
+                {
+                  type: 'toggle',
+                  id: 'folia-enable-coverflow',
+                  label: '启用横屏「零闪烁 3D 封面墙」',
+                  sub: '原生 GPU 3D 卡片栈，丝滑无闪烁无撕裂',
+                  value: prefs.enableCoverFlow,
+                  action: 'toggleStageModule',
+                  payload: { key: 'enableCoverFlow' },
+                },
+                {
+                  type: 'filter-chips',
+                  title: '设为默认横屏入口舞台',
+                  items: [
+                    { id: 'def-studio', label: '沉浸台', active: activeStage === 'studio', action: 'setDefaultStage', payload: { stage: 'studio' } },
+                    { id: 'def-mosaic', label: '封面矩阵', active: activeStage === 'mosaic', action: 'setDefaultStage', payload: { stage: 'mosaic' } },
+                    { id: 'def-coverflow', label: '3D 封面', active: activeStage === 'coverflow', action: 'setDefaultStage', payload: { stage: 'coverflow' } },
+                  ],
+                },
+              ],
+            },
+            {
+              title: '3D 封面墙参数调校',
+              blocks: [
+                {
+                  type: 'filter-chips',
+                  title: '中心主卡尺寸',
+                  items: [
+                    { id: 'cf-large', label: '饱满大卡 (推荐)', active: prefs.coverFlowScale === 'large', action: 'setCoverFlowScale', payload: { value: 'large' } },
+                    { id: 'cf-compact', label: '紧凑经典', active: prefs.coverFlowScale === 'compact', action: 'setCoverFlowScale', payload: { value: 'compact' } },
+                  ],
+                },
+                {
+                  type: 'filter-chips',
+                  title: '侧翼扇面展开宽度',
+                  items: [
+                    { id: 'cf-wide', label: '宽幅扇面 (推荐)', active: prefs.coverFlowSpread === 'wide', action: 'setCoverFlowSpread', payload: { value: 'wide' } },
+                    { id: 'cf-bal', label: '紧凑堆叠', active: prefs.coverFlowSpread === 'balanced', action: 'setCoverFlowSpread', payload: { value: 'balanced' } },
+                  ],
+                },
+              ],
+            },
+            {
+              title: '2×2 封面矩阵视觉微调',
               blocks: [
                 {
                   type: 'filter-chips',
@@ -241,7 +357,7 @@ module.exports = defineMelunePlugin({
         }
 
         return {
-          subtitle: '封面视界 v2.1.0 · 停用或卸载即刻还原纯内核',
+          subtitle: '封面视界 v3.0.0 · 停用即卸载全部横屏与竖版舞台',
           sections,
         };
       },
@@ -264,12 +380,12 @@ module.exports = defineMelunePlugin({
           return;
         }
         if (action === 'setPortraitTab') {
-          await savePrefs({ portraitDefaultTab: String(payload?.tab || 'albums') });
+          await savePrefs({ portraitDefaultTab: String((payload && payload.tab) || 'albums') });
           ctx.ui.toast('已更新竖版视界默认入口栏目');
           return;
         }
         if (action === 'setPortraitGap') {
-          await savePrefs({ portraitGap: Number(payload?.gap) });
+          await savePrefs({ portraitGap: Number(payload && payload.gap) });
           ctx.ui.toast(`竖版砖墙间距已设为 ${prefs.portraitGap === 0 ? '2' : prefs.portraitGap}px`);
           return;
         }
@@ -278,24 +394,63 @@ module.exports = defineMelunePlugin({
           ctx.ui.toast(prefs.portraitShowCaptions ? '已开启专辑与队列底栏标题' : '已开启纯净专辑墙视图');
           return;
         }
+        if (action === 'toggleStageModule') {
+          const key = String((payload && payload.key) || '');
+          if (key === 'enableStudio' || key === 'enableMosaic' || key === 'enableCoverFlow') {
+            await savePrefs({ [key]: !prefs[key] });
+            ctx.ui.toast(prefs[key] ? '已启用该横屏舞台模块' : '已停用该横屏舞台模块');
+          }
+          return;
+        }
+        if (action === 'setDefaultStage') {
+          const stage = String((payload && payload.stage) || 'studio');
+          ctx.ui.setLandscapeStage && ctx.ui.setLandscapeStage(stage);
+          ctx.ui.refreshPanel();
+          ctx.ui.toast(`横屏默认舞台已设为：${stage === 'mosaic' ? '封面矩阵' : stage === 'coverflow' ? '3D 封面墙' : '沉浸工作台'}`);
+          return;
+        }
         if (action === 'toggleDefaultStage') {
           const cur = ctx.ui.getLandscapeStage ? ctx.ui.getLandscapeStage() : 'studio';
           const next = cur === 'mosaic' ? 'studio' : 'mosaic';
-          ctx.ui.setLandscapeStage?.(next);
+          ctx.ui.setLandscapeStage && ctx.ui.setLandscapeStage(next);
+          ctx.ui.refreshPanel();
           ctx.ui.toast(next === 'mosaic' ? '横屏默认将打开 Folia 封面矩阵' : '横屏默认已恢复沉浸台');
           return;
         }
         if (action === 'previewLandscapeMosaic') {
+          if (!prefs.enableMosaic) await savePrefs({ enableMosaic: true });
           if (typeof ctx.ui.previewLandscapeStage === 'function') {
             ctx.ui.previewLandscapeStage('mosaic');
           } else {
-            ctx.ui.setLandscapeStage?.('mosaic');
+            ctx.ui.setLandscapeStage && ctx.ui.setLandscapeStage('mosaic');
             ctx.ui.toast('已设为默认封面矩阵，旋转至横屏即可体验');
           }
           return;
         }
+        if (action === 'previewLandscapeCoverFlow') {
+          if (!prefs.enableCoverFlow) await savePrefs({ enableCoverFlow: true });
+          if (typeof ctx.ui.previewLandscapeStage === 'function') {
+            ctx.ui.previewLandscapeStage('coverflow');
+          } else {
+            ctx.ui.setLandscapeStage && ctx.ui.setLandscapeStage('coverflow');
+            ctx.ui.toast('已设为默认 3D 封面墙，旋转至横屏即可体验');
+          }
+          return;
+        }
+        if (action === 'setCoverFlowScale') {
+          const v = payload && payload.value === 'compact' ? 'compact' : 'large';
+          await savePrefs({ coverFlowScale: v });
+          ctx.ui.toast(v === 'large' ? '3D 封面尺寸已设为饱满大卡' : '3D 封面尺寸已设为紧凑经典');
+          return;
+        }
+        if (action === 'setCoverFlowSpread') {
+          const v = payload && payload.value === 'balanced' ? 'balanced' : 'wide';
+          await savePrefs({ coverFlowSpread: v });
+          ctx.ui.toast(v === 'wide' ? '3D 封面扇面已设为宽幅展开' : '3D 封面扇面已设为紧凑堆叠');
+          return;
+        }
         if (action === 'setGap') {
-          await savePrefs({ tileGap: Number(payload?.gap) });
+          await savePrefs({ tileGap: Number(payload && payload.gap) });
           ctx.ui.toast(`横屏矩阵间距已调整为 ${prefs.tileGap}px`);
           return;
         }

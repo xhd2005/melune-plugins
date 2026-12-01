@@ -217,8 +217,23 @@ module.exports = defineMelunePlugin({
       selectedFolders: [],
       customFolders: [],
       excludedFolders: [],
+      safFolders: [],
     });
     if (!prefs || typeof prefs !== 'object') prefs = {};
+    const normalizeSafFolders = (input) => {
+      if (!Array.isArray(input)) return [];
+      const seen = new Set();
+      const out = [];
+      for (const item of input) {
+        const treeUri = String((item && item.treeUri) || '').trim();
+        if (!treeUri || seen.has(treeUri)) continue;
+        seen.add(treeUri);
+        const path = normalizeFolderRule((item && item.path) || '') || treeUri;
+        const label = String((item && item.label) || path || '本机目录').trim();
+        out.push({ treeUri, path, label });
+      }
+      return out;
+    };
     prefs = {
       filterShort: typeof prefs.filterShort === 'boolean' ? prefs.filterShort : true,
       cleanFilename: typeof prefs.cleanFilename === 'boolean' ? prefs.cleanFilename : true,
@@ -228,6 +243,7 @@ module.exports = defineMelunePlugin({
       selectedFolders: normalizeFolderArray(prefs.selectedFolders),
       customFolders: normalizeFolderArray(prefs.customFolders),
       excludedFolders: normalizeFolderArray(prefs.excludedFolders),
+      safFolders: normalizeSafFolders(prefs.safFolders),
     };
 
     let enrichMap = await ctx.storage.get(STORAGE_ENRICH_MAP_KEY, {});
@@ -479,8 +495,24 @@ module.exports = defineMelunePlugin({
           return;
         }
         const minDurationSec = prefs.filterShort ? 15 : 0;
+        const selectedLower = new Set(
+          [...prefs.selectedFolders, ...prefs.customFolders].map((x) => x.toLowerCase()),
+        );
+        const safTreeUris = (prefs.safFolders || [])
+          .filter((entry) => {
+            if (!entry || !entry.treeUri) return false;
+            if (prefs.folderFilterMode !== 'custom') return true;
+            if (selectedLower.size === 0) return true;
+            const p = normalizeFolderRule(entry.path || '').toLowerCase();
+            return !p || selectedLower.has(p);
+          })
+          .map((entry) => entry.treeUri);
         const includeFolders = prefs.folderFilterMode === 'custom'
-          ? normalizeFolderArray([...prefs.selectedFolders, ...prefs.customFolders])
+          ? normalizeFolderArray([
+              ...prefs.selectedFolders,
+              ...prefs.customFolders,
+              ...(prefs.safFolders || []).map((s) => s.path).filter(Boolean),
+            ])
           : [];
         const excludeFolders = prefs.folderFilterMode === 'smart'
           ? normalizeFolderArray(prefs.excludedFolders)
@@ -491,6 +523,7 @@ module.exports = defineMelunePlugin({
           excludeRecordings: Boolean(prefs.excludeRecordings),
           includeFolders,
           excludeFolders,
+          safTreeUris,
         });
         hasPermission = Boolean(res && res.granted);
         tracks = Array.isArray(res && res.tracks) ? res.tracks : [];
@@ -605,20 +638,23 @@ module.exports = defineMelunePlugin({
 
         if (!hasPermission && !tracks.length) {
           return {
-            subtitle: '本地离线无损直放 · 特定目录精准过滤',
+            displayMode: 'page',
+            subtitle: '本地离线无损直放 · 文件管理器选目录',
             sections: [
               {
                 blocks: [
                   {
-                    type: 'hero-banner',
-                    title: '开启本地音乐播放',
-                    subtitle: '通过系统只读媒体库播放本机 FLAC / WAV / MP3 音频，默认自动避开录音文件。',
-                    badge: '只读直放',
-                    tone: 'indigo',
+                    type: 'compact-header',
+                    title: '本地音乐',
+                    subtitle: '支持系统只读音频扫描或直接从文件管理器挑选目录。',
                     primaryAction: {
-                      label: scanning ? '正在扫描目录…' : '授权读取音频并扫描',
+                      label: scanning ? '扫描中…' : '授权读取音频',
                       action: 'scanNow',
                       loading: scanning,
+                    },
+                    secondaryAction: {
+                      label: '选目录',
+                      action: 'pickSafFolder',
                     },
                   },
                 ],
@@ -734,12 +770,6 @@ module.exports = defineMelunePlugin({
                       active: curId === t.id,
                       action: 'playFilteredAt',
                       payload: { index: idx },
-                      secondaryAction: {
-                        label: singleBusyId === t.id ? '匹配中' : '配词图',
-                        icon: 'search',
-                        action: 'openManualFix',
-                        payload: { trackId: t.id },
-                      },
                     };
                   }),
                 },
@@ -749,20 +779,13 @@ module.exports = defineMelunePlugin({
             sections.push({
               blocks: [
                 {
-                  type: 'hero-banner',
-                  title: '本机无损音乐库',
-                  subtitle: lastScannedAt
-                    ? `最近扫描 ${lastScannedAt} · ${folders.length} 个有效目录`
-                    : '100% 离线直放设备本地音频，不走网盘流量',
-                  badge: tracks.length ? `${tracks.length} 首曲目` : '待扫描',
-                  tone: 'indigo',
-                  stats: [
-                    { label: '歌曲', value: `${tracks.length}` },
-                    { label: '歌手', value: `${caches.artists.length}` },
-                    { label: '目录', value: `${folders.length}` },
-                  ],
+                  type: 'compact-header',
+                  title: '本地音乐',
+                  subtitle: tracks.length
+                    ? `${tracks.length} 首 · ${folders.length} 个目录${lastScannedAt ? ` · ${lastScannedAt}` : ''}`
+                    : '100% 离线直放设备本地音频',
                   primaryAction: { label: '播放全部', action: 'playFiltered', disabled: !tracks.length },
-                  secondaryAction: { label: scanning ? '扫描中…' : '扫描刷新', action: 'scanNow', loading: scanning },
+                  secondaryAction: { label: scanning ? '扫描中…' : '扫描', action: 'scanNow', loading: scanning },
                 },
               ],
             });
@@ -824,7 +847,7 @@ module.exports = defineMelunePlugin({
                 blocks: [
                   {
                     type: 'track-list',
-                    emptyText: tracks.length ? '未找到匹配的本地歌曲' : '点击上方「扫描刷新」加载本地音乐',
+                    emptyText: tracks.length ? '未找到匹配的本地歌曲' : '点击上方「扫描」或切到「目录与设置」挑选文件夹',
                     items: shown.map((t, idx) => {
                       const en = enrichMap[t.id];
                       const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
@@ -841,12 +864,6 @@ module.exports = defineMelunePlugin({
                         active: curId === t.id,
                         action: 'playFilteredAt',
                         payload: { index: idx },
-                        secondaryAction: {
-                          label: '配词图',
-                          icon: 'search',
-                          action: 'openManualFix',
-                          payload: { trackId: t.id },
-                        },
                       };
                     }),
                   },
@@ -972,6 +989,19 @@ module.exports = defineMelunePlugin({
               isRecommendedMusic: Boolean(f && f.isRecommendedMusic),
             });
           }
+          for (const sf of prefs.safFolders || []) {
+            const p = normalizeFolderRule((sf && sf.path) || '');
+            if (p && !seenPaths.has(p.toLowerCase())) {
+              seenPaths.add(p.toLowerCase());
+              allFolderEntries.push({
+                path: p,
+                name: String((sf && sf.label) || p),
+                count: 0,
+                isRecordingLike: false,
+                isRecommendedMusic: true,
+              });
+            }
+          }
           for (const cp of prefs.customFolders) {
             if (!seenPaths.has(cp.toLowerCase())) {
               seenPaths.add(cp.toLowerCase());
@@ -986,7 +1016,11 @@ module.exports = defineMelunePlugin({
           }
 
           const excludedSet = new Set(prefs.excludedFolders.map((x) => x.toLowerCase()));
-          const selectedSet = new Set([...prefs.selectedFolders, ...prefs.customFolders].map((x) => x.toLowerCase()));
+          const selectedSet = new Set([
+            ...prefs.selectedFolders,
+            ...prefs.customFolders,
+            ...(prefs.safFolders || []).map((s) => s.path).filter(Boolean),
+          ].map((x) => x.toLowerCase()));
           const folderToggleBlocks = allFolderEntries.map((f) => {
             const lower = f.path.toLowerCase();
             const isChecked = prefs.folderFilterMode === 'custom'
@@ -1008,6 +1042,31 @@ module.exports = defineMelunePlugin({
             };
           });
 
+          const selectedBadgeItems = [];
+          const seenBadgeKeys = new Set();
+          for (const sf of prefs.safFolders || []) {
+            const key = String(sf.path || sf.treeUri || '').toLowerCase();
+            if (!key || seenBadgeKeys.has(key)) continue;
+            seenBadgeKeys.add(key);
+            selectedBadgeItems.push({
+              label: `${sf.label || sf.path} ×`,
+              active: true,
+              action: 'removeSelectedFolder',
+              payload: { path: sf.path, treeUri: sf.treeUri },
+            });
+          }
+          for (const p of [...prefs.selectedFolders, ...prefs.customFolders]) {
+            const key = String(p || '').toLowerCase();
+            if (!key || seenBadgeKeys.has(key)) continue;
+            seenBadgeKeys.add(key);
+            selectedBadgeItems.push({
+              label: `${p} ×`,
+              active: true,
+              action: 'removeSelectedFolder',
+              payload: { path: p },
+            });
+          }
+
           sections.push({
             title: '扫描目录与防录音过滤',
             blocks: [
@@ -1021,6 +1080,33 @@ module.exports = defineMelunePlugin({
                   { id: 'custom', label: '仅扫指定目录' },
                 ],
               },
+              {
+                type: 'button-row',
+                buttons: [
+                  {
+                    id: 'pickSafFolder',
+                    label: '从文件管理器添加目录',
+                    action: 'pickSafFolder',
+                    variant: 'primary',
+                  },
+                  {
+                    id: 'rescanFiltered',
+                    label: scanning ? '扫描中…' : '按规则重扫',
+                    action: 'scanNow',
+                    variant: 'secondary',
+                    disabled: scanning,
+                  },
+                ],
+              },
+              ...(selectedBadgeItems.length > 0
+                ? [
+                    {
+                      type: 'badge-list',
+                      title: '已选扫描目录（点击可移除）',
+                      items: selectedBadgeItems,
+                    },
+                  ]
+                : []),
               ...(prefs.folderFilterMode === 'smart'
                 ? [
                     {
@@ -1038,87 +1124,100 @@ module.exports = defineMelunePlugin({
                       tone: selectedSet.size > 0 ? 'info' : 'warning',
                       text:
                         selectedSet.size > 0
-                          ? `当前仅扫描已选中的 ${selectedSet.size} 个目录（彻底隔离手机其他杂音文件）。`
-                          : '请在下方勾选至少 1 个音乐目录，或手动添加指定路径后再点重扫。',
+                          ? `当前仅扫描已选中的 ${selectedSet.size} 个目录（支持系统文件管理器 SAF 授权直读）。`
+                          : '点击上方「从文件管理器添加目录」或在下方「已发现本机目录」勾选目录。',
                     },
                   ]),
+            ],
+          });
+
+          sections.push({
+            blocks: [
               {
-                type: 'text-input',
-                id: 'customFolderInput',
-                label: '手动添加指定目录',
-                value: '',
-                placeholder: '例如 Music/HiRes 或 Netease/CloudMusic',
-                submitLabel: '添加目录',
-                action: 'addCustomFolder',
-              },
-              ...folderToggleBlocks,
-              {
-                type: 'button-row',
-                buttons: [
-                  {
-                    id: 'rescanFiltered',
-                    label: scanning ? '正在扫描…' : '按目录规则重扫',
-                    action: 'scanNow',
-                    variant: 'primary',
-                    disabled: scanning,
-                  },
-                  {
-                    id: 'resetFolderRules',
-                    label: '恢复默认智能过滤',
-                    action: 'resetFolderRules',
-                    variant: 'secondary',
-                  },
-                ],
+                type: 'collapsible',
+                id: 'discoveredFolders',
+                title: `已发现本机目录 (${allFolderEntries.length})`,
+                summary: prefs.folderFilterMode === 'custom'
+                  ? `已选 ${selectedSet.size} 个`
+                  : '点开按目录微调',
+                defaultOpen: false,
+                blocks: folderToggleBlocks.length
+                  ? folderToggleBlocks
+                  : [
+                      {
+                        type: 'notice',
+                        tone: 'info',
+                        text: '暂未发现更多本机目录，可点击上方从文件管理器添加或先执行扫描。',
+                      },
+                    ],
               },
             ],
           });
 
           sections.push({
-            title: '扫描与清洗规则',
             blocks: [
               {
-                type: 'toggle',
-                id: 'filterShort',
-                label: '跳过 15 秒以下短音频',
-                sub: '自动隐藏系统通知音、铃声及语音切片',
-                value: prefs.filterShort,
-                action: 'toggleFilterShort',
-              },
-              {
-                type: 'toggle',
-                id: 'cleanFilename',
-                label: '智能清洗文件名音质/序号标识',
-                sub: '自动去除“01.”与“[FLAC] [Hi-Res]”后缀，提升识曲命中率',
-                value: prefs.cleanFilename,
-                action: 'toggleCleanFilename',
-              },
-              {
-                type: 'toggle',
-                id: 'autoEnrich',
-                label: '扫出新歌后自动排队识曲',
-                sub: '每次重新扫描本机目录后自动为未匹配曲目补全词图',
-                value: prefs.autoEnrichOnScan,
-                action: 'toggleAutoEnrich',
-              },
-            ],
-          });
-          sections.push({
-            title: '索引缓存与隐私声明',
-            blocks: [
-              {
-                type: 'notice',
-                tone: 'info',
-                text: '只读安全承诺：所有音频播放 100% 直连设备本地文件播放（零流量、零上传），仅使用公开歌名检索封面与歌词索引。',
-              },
-              {
-                type: 'button-row',
-                buttons: [
+                type: 'collapsible',
+                id: 'advancedScanRules',
+                title: '高级过滤与手动路径',
+                summary: '手动路径 · 清洗规则 · 重置缓存',
+                defaultOpen: false,
+                blocks: [
                   {
-                    id: 'clearEnrich',
-                    label: `重置词图索引 (${identifiedCount})`,
-                    action: 'clearEnrichCache',
-                    variant: 'danger',
-                    disabled: identifiedCount === 0,
+                    type: 'text-input',
+                    id: 'customFolderInput',
+                    label: '手动添加相对目录路径',
+                    value: '',
+                    placeholder: '例如 Music/HiRes 或 Netease/CloudMusic',
+                    submitLabel: '添加目录',
+                    action: 'addCustomFolder',
+                  },
+                  {
+                    type: 'toggle',
+                    id: 'filterShort',
+                    label: '跳过 15 秒以下短音频',
+                    sub: '自动隐藏系统通知音、铃声及语音切片',
+                    value: prefs.filterShort,
+                    action: 'toggleFilterShort',
+                  },
+                  {
+                    type: 'toggle',
+                    id: 'cleanFilename',
+                    label: '智能清洗文件名音质/序号标识',
+                    sub: '自动去除“01.”与“[FLAC] [Hi-Res]”后缀，提升识曲命中率',
+                    value: prefs.cleanFilename,
+                    action: 'toggleCleanFilename',
+                  },
+                  {
+                    type: 'toggle',
+                    id: 'autoEnrich',
+                    label: '扫出新歌后自动排队识曲',
+                    sub: '每次重新扫描本机目录后自动为未匹配曲目补全词图',
+                    value: prefs.autoEnrichOnScan,
+                    action: 'toggleAutoEnrich',
+                  },
+                  {
+                    type: 'notice',
+                    tone: 'info',
+                    text: '只读安全承诺：所有音频播放 100% 直连设备本地文件播放（零流量、零上传），仅使用公开歌名检索封面与歌词索引。',
+                  },
+                  {
+                    type: 'button-row',
+                    buttons: [
+                      {
+                        id: 'resetFolderRules',
+                        label: '恢复默认智能过滤',
+                        action: 'resetFolderRules',
+                        variant: 'secondary',
+                      },
+                      {
+                        id: 'clearEnrich',
+                        label: `重置词图索引 (${identifiedCount})`,
+                        action: 'clearEnrichCache',
+                        variant: 'danger',
+                        disabled: identifiedCount === 0,
+                      },
+                    ],
                   },
                 ],
               },
@@ -1126,7 +1225,7 @@ module.exports = defineMelunePlugin({
           });
         }
 
-        return { sections };
+        return { displayMode: 'page', sections };
       },
 
       async onAction(action, payload) {
@@ -1304,6 +1403,56 @@ module.exports = defineMelunePlugin({
           if (hasPermission) await performScan(false);
           return;
         }
+        if (action === 'pickSafFolder') {
+          if (typeof ctx.media.pickFolder !== 'function') {
+            ctx.ui.toast('当前客户端版本暂不支持文件管理器选目录', 3000);
+            return;
+          }
+          try {
+            const picked = await ctx.media.pickFolder();
+            if (!picked || picked.cancelled || !picked.treeUri) return;
+            const path = normalizeFolderRule(picked.path || picked.relativePath || picked.label || picked.displayName || '') || picked.treeUri;
+            const label = String(picked.label || picked.displayName || path || '已选目录').trim();
+            const nextSaf = [
+              ...(prefs.safFolders || []).filter((s) => s.treeUri !== picked.treeUri),
+              { treeUri: picked.treeUri, path, label },
+            ];
+            const nextSelected = normalizeFolderArray([...prefs.selectedFolders, path]);
+            const nextCustom = normalizeFolderArray([...prefs.customFolders, path]);
+            await savePrefs({
+              folderFilterMode: 'custom',
+              safFolders: nextSaf,
+              selectedFolders: nextSelected,
+              customFolders: nextCustom,
+            });
+            ctx.ui.haptic('success');
+            ctx.ui.toast(`已添加目录：${label}`);
+            await performScan(false);
+          } catch (err) {
+            ctx.ui.toast((err && err.message) || '调起文件管理器失败', 3000);
+          }
+          return;
+        }
+        if (action === 'removeSelectedFolder') {
+          const targetPath = normalizeFolderRule((payload && payload.path) || '');
+          const targetLower = targetPath.toLowerCase();
+          const targetUri = String((payload && payload.treeUri) || '').trim();
+          const nextSaf = (prefs.safFolders || []).filter((s) => {
+            if (targetUri && s.treeUri === targetUri) return false;
+            if (targetLower && String(s.path || '').toLowerCase() === targetLower) return false;
+            return true;
+          });
+          const nextSelected = prefs.selectedFolders.filter((p) => p.toLowerCase() !== targetLower);
+          const nextCustom = prefs.customFolders.filter((p) => p.toLowerCase() !== targetLower);
+          await savePrefs({
+            safFolders: nextSaf,
+            selectedFolders: nextSelected,
+            customFolders: nextCustom,
+          });
+          ctx.ui.toast(`已移除目录：${targetPath || targetUri}`);
+          if (hasPermission) await performScan(false);
+          return;
+        }
         if (action === 'addCustomFolder') {
           const rawVal = normalizeFolderRule(payload && payload.value);
           if (!rawVal) {
@@ -1328,6 +1477,7 @@ module.exports = defineMelunePlugin({
             selectedFolders: [],
             customFolders: [],
             excludedFolders: [],
+            safFolders: [],
           });
           ctx.ui.toast('已恢复默认智能目录过滤');
           if (hasPermission) await performScan(false);

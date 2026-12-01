@@ -1,10 +1,10 @@
 /**
- * melune-song-download (歌曲下载) — v1.0.0
+ * melune-song-download (歌曲下载) — v1.1.0
  *
  * Ported from echo-music-download v2.4.5 into melune-ext/v1 with Android native streaming I/O:
- * - Full-screen 3-tab UI ('正在下载' | '已下载' | '歌单与设置')
+ * - Full-screen 3-tab UI ('正在下载' | '已下载' | '下载设置')
  * - 1-4 concurrent FIFO queue with single/global pause, resume, retry & cancel
- * - Cloud playlist batch download + host SongActionSheet / PlaylistDetailView quick triggers
+ * - Host SongActionSheet & PlaylistDetailView explicit multi-select download triggers (no accidental 1-click full-playlist bulk queue)
  * - Native streaming MP3 (ID3v2.3) / FLAC (Vorbis Comment + Picture) cover & lyrics embedding + bilingual .lrc export
  */
 
@@ -105,9 +105,6 @@ module.exports = defineMelunePlugin({
 
     let mainTab = 'downloading'; // 'downloading' | 'completed' | 'settings'
     let searchKeyword = '';
-    let playlistsCache = [];
-    let loadingPlaylists = false;
-    let loadingPlaylistId = '';
     let taskSeq = 0;
     let pumping = false;
     let lastProgressRefreshAt = 0;
@@ -341,7 +338,7 @@ module.exports = defineMelunePlugin({
                 options: [
                   { id: 'downloading', label: '正在下载', badge: activeTasks.length ? String(activeTasks.length) : undefined },
                   { id: 'completed', label: '已下载', badge: doneTasks.length ? String(doneTasks.length) : undefined },
-                  { id: 'settings', label: '歌单与设置' },
+                  { id: 'settings', label: '下载设置' },
                 ],
               },
             ],
@@ -367,7 +364,7 @@ module.exports = defineMelunePlugin({
                   : { label: '下载当前播放', action: 'enqueueCurrent' },
                 secondaryAction: activeTasks.length
                   ? { label: '下载当前歌', action: 'enqueueCurrent' }
-                  : { label: '歌单选歌', action: 'gotoPlaylistsTab' },
+                  : { label: '下载设置', action: 'gotoSettingsTab' },
               },
             ],
           });
@@ -489,38 +486,14 @@ module.exports = defineMelunePlugin({
             ],
           });
         } else {
-          const playlistButtons = playlistsCache.slice(0, 20).map((pl) => ({
-            id: `pldl:${pl.id}`,
-            label: `${pl.name} (${pl.trackCount || 0})`,
-            action: 'enqueuePlaylist',
-            payload: { listId: pl.listId || pl.id, globalCollectionId: pl.globalCollectionId || '', name: pl.name },
-          }));
-
           sections.push(
             {
-              title: '歌单整单批量下载',
               blocks: [
                 {
-                  type: 'button-row',
-                  buttons: [
-                    {
-                      id: 'loadUserPlaylists',
-                      label: loadingPlaylists ? '加载歌单中…' : playlistsCache.length ? '刷新我的云端歌单' : '加载我的歌单并批量下载',
-                      action: 'loadPlaylists',
-                      variant: 'primary',
-                      disabled: loadingPlaylists,
-                    },
-                  ],
+                  type: 'notice',
+                  tone: 'info',
+                  text: '为防止误触批量下载整张歌单，已移除一键整单队列；请前往歌单详情长按多选或点按右上多选图标勾选曲目后下载，或在单曲菜单点击下载。',
                 },
-                ...(playlistButtons.length
-                  ? [
-                      {
-                        type: 'filter-chips',
-                        title: loadingPlaylistId ? '正在读取歌单曲目并加入队列…' : '点选歌单立即加入下载队列',
-                        items: playlistButtons,
-                      },
-                    ]
-                  : []),
               ],
             },
             {
@@ -679,7 +652,7 @@ module.exports = defineMelunePlugin({
           ctx.ui.refreshPanel();
           return;
         }
-        if (action === 'gotoPlaylistsTab') {
+        if (action === 'gotoSettingsTab' || action === 'gotoPlaylistsTab') {
           mainTab = 'settings';
           ctx.ui.refreshPanel();
           return;
@@ -696,43 +669,6 @@ module.exports = defineMelunePlugin({
             return;
           }
           await enqueueSongs([cur]);
-          return;
-        }
-        if (action === 'loadPlaylists') {
-          if (loadingPlaylists) return;
-          loadingPlaylists = true;
-          ctx.ui.refreshPanel();
-          try {
-            const list = await ctx.kugou.listUserPlaylists();
-            playlistsCache = Array.isArray(list) ? list : [];
-            if (!playlistsCache.length) {
-              ctx.ui.toast('未读取到歌单，请先登录账号');
-            }
-          } catch (err) {
-            ctx.ui.toast((err && err.message) || '加载歌单失败', 3000);
-          } finally {
-            loadingPlaylists = false;
-            ctx.ui.refreshPanel();
-          }
-          return;
-        }
-        if (action === 'enqueuePlaylist') {
-          const listId = String((payload && payload.listId) || '').trim();
-          const gid = String((payload && payload.globalCollectionId) || '').trim();
-          const plName = String((payload && payload.name) || '精选歌单').trim();
-          if (!listId || typeof ctx.kugou.getPlaylistTracks !== 'function') return;
-          loadingPlaylistId = listId;
-          ctx.ui.refreshPanel();
-          try {
-            const songs = await ctx.kugou.getPlaylistTracks(listId, gid || undefined);
-            await enqueueSongs(songs, plName);
-            mainTab = 'downloading';
-          } catch (err) {
-            ctx.ui.toast((err && err.message) || '获取歌单曲目失败', 3000);
-          } finally {
-            loadingPlaylistId = '';
-            ctx.ui.refreshPanel();
-          }
           return;
         }
         if (action === 'pauseTask') {

@@ -1,4 +1,4 @@
-// melune-karaoke v1.0.0 (melune-ext/v1)
+// melune-karaoke v1.0.1 (melune-ext/v1)
 // Real-time Linkwitz-Riley 4th-order Mid/Side band-split vocal removal & accompaniment DSP plugin.
 
 module.exports = defineMelunePlugin({
@@ -12,10 +12,10 @@ module.exports = defineMelunePlugin({
     };
 
     const BAND_PRESETS = {
-      standard: { label: '标准均衡', lowCutHz: 240, highCutHz: 4200 },
-      male: { label: '男声主频', lowCutHz: 160, highCutHz: 3400 },
-      female: { label: '女声高音', lowCutHz: 320, highCutHz: 5200 },
-      wide: { label: '宽频伴奏', lowCutHz: 140, highCutHz: 6000 },
+      standard: { label: '标准均衡', lowCutHz: 130, highCutHz: 7500 },
+      strong: { label: '强力消音', lowCutHz: 100, highCutHz: 9000 },
+      male: { label: '男声主频', lowCutHz: 110, highCutHz: 5500 },
+      female: { label: '女声高音', lowCutHz: 220, highCutHz: 8200 },
     };
 
     const BASS_BOOST_OPTIONS = [
@@ -221,6 +221,14 @@ module.exports = defineMelunePlugin({
                     label: opt.label,
                   })),
                 },
+                {
+                  type: 'toggle',
+                  id: 'showPlayerShortcut',
+                  label: '在播放页显示伴唱按钮',
+                  sub: '关闭后可随时从音效抽屉或扩展页调节伴唱',
+                  value: typeof ctx.ui.getPlayerShortcutVisible === 'function' ? Boolean(ctx.ui.getPlayerShortcutVisible()) : true,
+                  action: 'toggle_player_shortcut',
+                },
               ],
             },
             {
@@ -270,6 +278,15 @@ module.exports = defineMelunePlugin({
             persist();
             await applyDsp();
             ctx.ui.refreshPanel();
+          }
+          return;
+        }
+        if (action === 'toggle_player_shortcut') {
+          const cur = typeof ctx.ui.getPlayerShortcutVisible === 'function' ? Boolean(ctx.ui.getPlayerShortcutVisible()) : true;
+          if (typeof ctx.ui.setPlayerShortcutVisible === 'function') {
+            ctx.ui.setPlayerShortcutVisible(!cur);
+            ctx.ui.refreshPanel();
+            ctx.ui.toast(!cur ? '已在播放页显示伴唱按钮' : '已隐藏播放页伴唱按钮');
           }
         }
       },

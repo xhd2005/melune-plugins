@@ -545,6 +545,14 @@ module.exports = defineMelunePlugin({
                   action: 'toggle_auto',
                 },
                 {
+                  type: 'toggle',
+                  id: 'showPlayerShortcut',
+                  label: '在播放页显示换源快捷按钮',
+                  sub: '关闭后仍可在扩展中心配置通道及单曲锁定，播放页更简洁',
+                  value: typeof ctx.ui.getPlayerShortcutVisible === 'function' ? Boolean(ctx.ui.getPlayerShortcutVisible()) : true,
+                  action: 'toggle_player_shortcut',
+                },
+                {
                   type: 'badge-list',
                   title: '启用的检索通道（点击开关）',
                   items: [
@@ -585,6 +593,13 @@ module.exports = defineMelunePlugin({
         if (action === 'toggle_auto') {
           config = { ...config, autoFallback: !config.autoFallback };
           await ctx.storage.set(CONFIG_KEY, config);
+        } else if (action === 'toggle_player_shortcut') {
+          const cur = typeof ctx.ui.getPlayerShortcutVisible === 'function' ? Boolean(ctx.ui.getPlayerShortcutVisible()) : true;
+          if (typeof ctx.ui.setPlayerShortcutVisible === 'function') {
+            ctx.ui.setPlayerShortcutVisible(!cur);
+            ctx.ui.refreshPanel();
+            ctx.ui.toast(!cur ? '已在播放页显示解灰换源按钮' : '已隐藏播放页解灰换源按钮');
+          }
         } else if (action === 'toggle_channel' && payload && payload.key) {
           const k = payload.key;
           config = { ...config, channels: { ...config.channels, [k]: !config.channels[k] } };

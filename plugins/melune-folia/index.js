@@ -356,8 +356,22 @@ module.exports = defineMelunePlugin({
           );
         }
 
+        sections.push({
+          title: '播放页快捷入口',
+          blocks: [
+            {
+              type: 'toggle',
+              id: 'folia-player-shortcut',
+              label: '在播放页显示封面视界与横屏按钮',
+              sub: '关闭后播放页隐藏顶部左/右封面视界与横屏切换按钮，可在插件页或菜单随时打开',
+              value: typeof ctx.ui.getPlayerShortcutVisible === 'function' ? Boolean(ctx.ui.getPlayerShortcutVisible()) : true,
+              action: 'togglePlayerShortcut',
+            },
+          ],
+        });
+
         return {
-          subtitle: '封面视界 v3.0.0 · 停用即卸载全部横屏与竖版舞台',
+          subtitle: '封面视界 v3.1.0 · 停用即卸载全部横屏与竖版舞台',
           sections,
         };
       },
@@ -467,6 +481,15 @@ module.exports = defineMelunePlugin({
         if (action === 'toggleAutoRecenter') {
           await savePrefs({ autoRecenter: !prefs.autoRecenter });
           ctx.ui.toast(prefs.autoRecenter ? '已开启切歌自动居中回正' : '已关闭切歌自动居中回正');
+          return;
+        }
+        if (action === 'togglePlayerShortcut') {
+          const cur = typeof ctx.ui.getPlayerShortcutVisible === 'function' ? Boolean(ctx.ui.getPlayerShortcutVisible()) : true;
+          if (typeof ctx.ui.setPlayerShortcutVisible === 'function') {
+            ctx.ui.setPlayerShortcutVisible(!cur);
+            ctx.ui.refreshPanel();
+            ctx.ui.toast(!cur ? '已在播放页显示封面视界与横屏按钮' : '已隐藏播放页顶部快捷入口');
+          }
         }
       },
     });

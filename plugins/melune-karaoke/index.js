@@ -1,5 +1,5 @@
-// melune-karaoke v2.0.1 (melune-ext/v1)
-// Dual-engine Vocal Removal: Real-time 2048-pt STFT adaptive spectral suppressor + On-device ONNX AI separation.
+// melune-karaoke v2.1.0 (melune-ext/v1)
+// Dual-engine Vocal Removal: Hard-Null 2048-pt STFT + Streaming Disk-Chunked ONNX AI Separation.
 
 module.exports = defineMelunePlugin({
   async setup(ctx) {
@@ -56,7 +56,7 @@ module.exports = defineMelunePlugin({
         state.mode = saved.mode;
       }
       if (Number.isFinite(Number(saved.strength))) {
-        state.strength = Math.max(20, Math.min(100, Math.round(Number(saved.strength))));
+        state.strength = Math.max(10, Math.min(100, Math.round(Number(saved.strength))));
       }
       if (saved.bandPreset && BAND_PRESETS[saved.bandPreset]) {
         state.bandPreset = saved.bandPreset;
@@ -128,7 +128,7 @@ module.exports = defineMelunePlugin({
     function resolveEffectState() {
       const band = BAND_PRESETS[state.bandPreset] || BAND_PRESETS.standard;
       const enabled = state.mode !== 'off';
-      const strengthRatio = state.mode === 'off' ? 0 : Math.max(0.2, Math.min(1, state.strength / 100));
+      const strengthRatio = state.mode === 'off' ? 0 : Math.max(0.1, Math.min(1, state.strength / 100));
       const modeMeta = MODE_META[state.mode] || MODE_META.off;
       return {
         enabled,
@@ -159,7 +159,7 @@ module.exports = defineMelunePlugin({
       const normalized = nextMode === 'guide' ? 'instrumental' : nextMode;
       if (normalized !== 'off' && normalized !== 'instrumental') return;
       state.mode = normalized;
-      if (normalized === 'instrumental' && state.strength < 50) {
+      if (normalized === 'instrumental' && state.strength < 40) {
         state.strength = 100;
       }
       persist();
@@ -172,7 +172,7 @@ module.exports = defineMelunePlugin({
       const num = Number(nextRatioOrPct);
       if (!Number.isFinite(num)) return;
       const pct = num <= 1.05 ? Math.round(num * 100) : Math.round(num);
-      state.strength = Math.max(20, Math.min(100, pct));
+      state.strength = Math.max(10, Math.min(100, pct));
       if (state.mode === 'off') {
         state.mode = 'instrumental';
       }
@@ -220,56 +220,83 @@ module.exports = defineMelunePlugin({
       async render() {
         await syncAiStatus();
         const eff = resolveEffectState();
-        const bassValue =
-          BASS_BOOST_OPTIONS.reduce((best, opt) =>
-            Math.abs(opt.db - state.bassBoostDb) < Math.abs(best.db - state.bassBoostDb) ? opt : best,
-          ).id;
-
         const models = aiStatus.models || [];
         const hasAnyModel = models.some((m) => m.downloaded);
-        const activeModel = models.find((m) => m.id === state.selectedModelId) || models[0];
         const shortcutVisible =
           typeof ctx.ui.getPlayerShortcutVisible === 'function' ? Boolean(ctx.ui.getPlayerShortcutVisible()) : true;
 
-        const aiSectionBlocks = [];
+        const engineMode = !eff.enabled ? 'off' : eff.engine === 'ai' ? 'ai' : 'stft';
+        const modeBlocks = [
+          {
+            type: 'segmented',
+            id: 'engineMode',
+            value: engineMode,
+            action: 'set_engine_mode',
+            options: [
+              { id: 'off', label: '原唱' },
+              { id: 'stft', label: '实时伴奏' },
+              { id: 'ai', label: 'AI 超清' },
+            ],
+          },
+        ];
 
         if (aiStatus.isSeparating) {
-          aiSectionBlocks.push({
+          modeBlocks.push({
             type: 'progress',
-            label: '端侧 AI 神经网络分离中…',
+            label: '端侧流式 AI 分离中…',
             current: aiStatus.separatingPct,
             total: 100,
-            detail: `${aiStatus.separatingPct}% · 完成后将在当前秒数无缝切入`,
+            detail: `${aiStatus.separatingPct}% · 实时伴奏已先开启，完成后原地无缝切入`,
             tone: 'accent',
           });
-          aiSectionBlocks.push({
+          modeBlocks.push({
             type: 'button-row',
             buttons: [
-              { id: 'ai_cancel_sep', label: '取消当前分离', action: 'cancel_ai_separation', variant: 'danger' },
+              { id: 'ai_cancel_sep', label: '取消当前分离', action: 'cancel_ai_separation', variant: 'danger', allowWhileBusy: true },
             ],
           });
-        } else if (hasAnyModel) {
-          aiSectionBlocks.push({
-            type: 'button-row',
-            buttons: [
-              aiStatus.playingAiStem
-                ? { id: 'ai_use_stft', label: '切回实时频域 STFT', action: 'switch_to_stft', variant: 'secondary' }
-                : {
-                    id: 'ai_separate_now',
-                    label: aiStatus.currentTrackHasAiStem ? '立即切换 AI 超清纯伴奏' : '为当前歌曲生成 AI 纯伴奏',
-                    action: 'separate_current_ai',
-                    variant: 'primary',
-                  },
-            ],
+        } else if (engineMode === 'stft') {
+          modeBlocks.push({
+            type: 'filter-chips',
+            title: `消音深度（当前 ${state.strength}% · 硬切人声频段）`,
+            items: [40, 60, 80, 100].map((pct) => ({
+              id: `str_${pct}`,
+              label: `${pct}%`,
+              active: Math.abs(state.strength - pct) <= 5,
+              action: 'set_strength_preset',
+              payload: { pct },
+            })),
+          });
+        } else if (engineMode === 'ai') {
+          modeBlocks.push({
+            type: 'notice',
+            tone: 'success',
+            text: '当前曲目正由端侧 ONNX 模型驱动，点击上方分段器即可 0 延迟与「实时伴奏 / 原唱」A/B 盲测对比。',
           });
         } else {
-          aiSectionBlocks.push({
+          modeBlocks.push({
             type: 'notice',
             tone: 'info',
-            text: '实时 STFT 已可 0 秒开唱；若需近似原版无混响的棚级伴奏，可按需下载下方端侧 AI 模型（通过国内加速镜像下载，离线运行）。',
+            text: '点击「实时伴奏」可 0 秒消人声；若需棚级纯净分离，请在下方按需下载轻量 AI 模型。',
           });
         }
 
+        if (Number(aiStatus.lastInferenceMs || 0) > 0) {
+          const infSec = (Number(aiStatus.lastInferenceMs) / 1000).toFixed(1);
+          const rtfText = Number(aiStatus.lastRtf || 0) > 0 ? `${Number(aiStatus.lastRtf).toFixed(2)}x` : '-';
+          const modelSizeText = Number(aiStatus.lastModelBytes || 0) > 0 ? formatMb(aiStatus.lastModelBytes) : '-';
+          modeBlocks.push({
+            type: 'kv-grid',
+            columns: 3,
+            items: [
+              { label: '最近 AI 耗时', value: `${infSec} s`, accent: true },
+              { label: '实时率 RTF', value: rtfText },
+              { label: '模型体积', value: modelSizeText },
+            ],
+          });
+        }
+
+        const aiModelBlocks = [];
         for (const m of models) {
           if (m.id === 'custom' && !m.downloaded && aiStatus.downloadingModelId !== 'custom') {
             continue;
@@ -277,32 +304,32 @@ module.exports = defineMelunePlugin({
           const isDownloadingThis = aiStatus.downloadingModelId === m.id;
           const isSelected = state.selectedModelId === m.id;
           const statusSub = isDownloadingThis
-            ? `正在下载 · ${aiStatus.downloadPct}%`
+            ? `正在通过加速镜像下载 · ${aiStatus.downloadPct}%`
             : m.downloaded
-              ? `已安装 (${formatMb(m.fileBytes)})${isSelected ? ' · 当前默认模型' : ''}`
-              : `未下载 · 约 ${formatMb(m.expectedBytes)} · 国内多路加速镜像`;
+              ? `已就绪 (${formatMb(m.fileBytes)})${isSelected ? ' · 当前默认模型' : ''}`
+              : `未下载 · 约 ${formatMb(m.expectedBytes)}${m.id === 'kara' ? ' · 低内存快算推荐' : ' · 旗舰消和声版'}`;
 
-          aiSectionBlocks.push({
+          aiModelBlocks.push({
             type: 'compact-header',
             title: m.title,
             subtitle: statusSub,
           });
 
           if (isDownloadingThis) {
-            aiSectionBlocks.push({
+            aiModelBlocks.push({
               type: 'progress',
-              label: `正在下载 ${m.title}`,
+              label: `下载 ${m.title}`,
               current: aiStatus.downloadPct,
               total: 100,
               detail: `${aiStatus.downloadPct}%`,
               tone: 'accent',
             });
-            aiSectionBlocks.push({
+            aiModelBlocks.push({
               type: 'button-row',
               buttons: [
                 {
                   id: `cancel_dl_${m.id}`,
-                  label: '取消模型下载',
+                  label: '取消下载',
                   action: 'cancel_model_download',
                   variant: 'danger',
                   allowWhileBusy: true,
@@ -310,12 +337,12 @@ module.exports = defineMelunePlugin({
               ],
             });
           } else if (m.downloaded) {
-            aiSectionBlocks.push({
+            aiModelBlocks.push({
               type: 'button-row',
               buttons: [
                 {
                   id: `select_dl_${m.id}`,
-                  label: isSelected ? '✓ 当前默认模型' : '设为默认模型',
+                  label: isSelected ? '✓ 默认使用中' : '设为默认模型',
                   action: 'select_ai_model',
                   payload: { modelId: m.id },
                   variant: isSelected ? 'secondary' : 'primary',
@@ -333,11 +360,11 @@ module.exports = defineMelunePlugin({
           } else {
             const dlLabel =
               m.id === 'kara'
-                ? '⬇ 下载极速主唱消除版 (28.3 MB · 推荐)'
+                ? '⬇ 下载极速版 (28.3 MB · 推荐)'
                 : m.id === 'inst_main'
-                  ? '⬇ 下载全消和声超清版 (50.3 MB)'
+                  ? '⬇ 下载全消旗舰版 (50.3 MB)'
                   : `⬇ 下载 ${m.title}`;
-            aiSectionBlocks.push({
+            aiModelBlocks.push({
               type: 'button-row',
               buttons: [
                 {
@@ -353,12 +380,12 @@ module.exports = defineMelunePlugin({
         }
 
         if (ctx.audio && typeof ctx.audio.importCustomAiKaraokeModel === 'function') {
-          aiSectionBlocks.push({
+          aiModelBlocks.push({
             type: 'button-row',
             buttons: [
               {
                 id: 'import_custom_onnx',
-                label: '导入自研 / 本地 .onnx 模型',
+                label: '📂 导入自研 / 本地 .onnx 模型',
                 action: 'import_custom_model',
                 variant: 'secondary',
               },
@@ -366,130 +393,80 @@ module.exports = defineMelunePlugin({
           });
         }
 
-        aiSectionBlocks.push({
-          type: 'kv-grid',
-          columns: 2,
-          items: [
-            { label: 'AI 伴奏缓存', value: `${formatMb(aiStatus.cacheBytes)} / 300 MB` },
-            { label: '已缓存曲目', value: `${aiStatus.cacheCount || 0} 首`, accent: (aiStatus.cacheCount || 0) > 0 },
-          ],
-        });
+        const bassLabel = BASS_BOOST_OPTIONS.find((opt) => Math.abs(opt.db - state.bassBoostDb) < 0.4)?.label || '均衡 +1.5dB';
+        const bandLabel = (BAND_PRESETS[state.bandPreset] || BAND_PRESETS.standard).label;
 
-        if ((aiStatus.cacheCount || 0) > 0) {
-          aiSectionBlocks.push({
+        const advancedBlocks = [
+          {
+            type: 'notice',
+            tone: 'info',
+            text: `人声频段：${bandLabel} · 低频保护：${bassLabel} · AI 缓存：${formatMb(aiStatus.cacheBytes)} / 300 MB (${aiStatus.cacheCount || 0} 首)`,
+          },
+          {
             type: 'button-row',
             buttons: [
-              { id: 'ai_clear_cache', label: '清理 AI 伴奏缓存', action: 'clear_ai_cache', variant: 'secondary' },
+              { id: 'band_standard', label: '标准均衡', action: 'set_band_preset', payload: { value: 'standard' }, variant: state.bandPreset === 'standard' ? 'primary' : 'secondary' },
+              { id: 'band_strong', label: '强力消音', action: 'set_band_preset', payload: { value: 'strong' }, variant: state.bandPreset === 'strong' ? 'primary' : 'secondary' },
             ],
-          });
-        }
+          },
+          {
+            type: 'button-row',
+            buttons: [
+              { id: 'band_male', label: '男声主频', action: 'set_band_preset', payload: { value: 'male' }, variant: state.bandPreset === 'male' ? 'primary' : 'secondary' },
+              { id: 'band_female', label: '女声高音', action: 'set_band_preset', payload: { value: 'female' }, variant: state.bandPreset === 'female' ? 'primary' : 'secondary' },
+            ],
+          },
+          {
+            type: 'button-row',
+            buttons: BASS_BOOST_OPTIONS.map((opt) => ({
+              id: `bass_${opt.id}`,
+              label: opt.label,
+              action: 'set_bass_boost',
+              payload: { value: opt.id },
+              variant: Math.abs(opt.db - state.bassBoostDb) < 0.4 ? 'primary' : 'secondary',
+            })),
+          },
+          {
+            type: 'toggle',
+            id: 'showPlayerShortcut',
+            label: '在播放页「无损」旁显示伴唱微标',
+            sub: '轻点即在底栏原地展开控制条，完全不遮挡歌名与封面',
+            value: shortcutVisible,
+            action: 'toggle_player_shortcut',
+          },
+          {
+            type: 'button-row',
+            buttons: [
+              {
+                id: 'ai_clear_cache',
+                label: (aiStatus.cacheCount || 0) > 0 ? `清理 AI 伴奏缓存 (${formatMb(aiStatus.cacheBytes)})` : '暂无 AI 缓存可清理',
+                action: 'clear_ai_cache',
+                variant: 'secondary',
+                disabled: (aiStatus.cacheCount || 0) <= 0,
+              },
+            ],
+          },
+        ];
 
         return {
           displayMode: 'sheet',
           sections: [
             {
-              blocks: [
-                {
-                  type: 'segmented',
-                  id: 'mode',
-                  value: state.mode,
-                  action: 'set_mode',
-                  options: [
-                    { id: 'off', label: '原唱' },
-                    { id: 'instrumental', label: '纯伴奏' },
-                  ],
-                },
-              ],
+              blocks: modeBlocks,
             },
             {
-              title: '实时消音状态与强度',
-              blocks: [
-                {
-                  type: 'kv-grid',
-                  columns: 3,
-                  items: [
-                    {
-                      label: '当前引擎',
-                      value: !eff.enabled ? '原声直通' : eff.engine === 'ai' ? 'AI 超清' : 'STFT 频域',
-                      accent: eff.enabled,
-                    },
-                    {
-                      label: '人声消音',
-                      value: !eff.enabled ? '关闭' : eff.engine === 'ai' ? '神经网络' : `${state.strength}%`,
-                      accent: eff.enabled,
-                    },
-                    {
-                      label: '默认模型',
-                      value:
-                        activeModel && activeModel.downloaded
-                          ? activeModel.id === 'kara'
-                            ? '极速版'
-                            : activeModel.id === 'custom'
-                              ? '自定义'
-                              : '全消版'
-                          : '未下载',
-                    },
-                  ],
-                },
-                {
-                  type: 'button-row',
-                  buttons: [
-                    {
-                      id: 'strength_down',
-                      label: '削弱 -10%',
-                      action: 'step_strength',
-                      payload: { delta: -10 },
-                      variant: 'secondary',
-                      disabled: state.strength <= 20 || eff.engine === 'ai',
-                    },
-                    {
-                      id: 'strength_up',
-                      label: '增强 +10%',
-                      action: 'step_strength',
-                      payload: { delta: 10 },
-                      variant: state.mode === 'off' ? 'secondary' : 'primary',
-                      disabled: state.strength >= 100 || eff.engine === 'ai',
-                    },
-                  ],
-                },
-              ],
+              title: hasAnyModel ? '端侧 AI 模型管理' : '端侧 AI 模型（按需下载）',
+              blocks: aiModelBlocks,
             },
             {
-              title: '端侧 AI 超清伴奏引擎 (ONNX)',
-              blocks: aiSectionBlocks,
-            },
-            {
-              title: '实时 STFT 频段与播放页快捷按钮',
               blocks: [
                 {
-                  type: 'segmented',
-                  id: 'bandPreset',
-                  value: state.bandPreset,
-                  action: 'set_band_preset',
-                  size: 'sm',
-                  options: Object.keys(BAND_PRESETS).map((key) => ({
-                    id: key,
-                    label: BAND_PRESETS[key].label,
-                  })),
-                },
-                {
-                  type: 'segmented',
-                  id: 'bassBoost',
-                  value: bassValue,
-                  action: 'set_bass_boost',
-                  size: 'sm',
-                  options: BASS_BOOST_OPTIONS.map((opt) => ({
-                    id: opt.id,
-                    label: opt.label,
-                  })),
-                },
-                {
-                  type: 'toggle',
-                  id: 'showPlayerShortcut',
-                  label: '在播放页底栏显示伴唱图标',
-                  sub: '开启后底栏展示极简单色麦克风图标，随时呼出 Apple Music Sing 浮条',
-                  value: shortcutVisible,
-                  action: 'toggle_player_shortcut',
+                  type: 'collapsible',
+                  id: 'karaokeAdvanced',
+                  title: '高级音效与播放页显示',
+                  summary: `${bandLabel} · ${bassLabel}`,
+                  defaultOpen: false,
+                  blocks: advancedBlocks,
                 },
               ],
             },
@@ -498,8 +475,53 @@ module.exports = defineMelunePlugin({
       },
 
       async onAction(action, payload) {
+        if (action === 'set_engine_mode') {
+          const val = String(payload?.value || 'off');
+          if (val === 'off') {
+            if (aiStatus.playingAiStem && ctx.audio && typeof ctx.audio.setAiStemPlayback === 'function') {
+              await ctx.audio.setAiStemPlayback(false);
+            }
+            await setMode('off');
+            return;
+          }
+          if (val === 'stft') {
+            if (aiStatus.playingAiStem && ctx.audio && typeof ctx.audio.setAiStemPlayback === 'function') {
+              await ctx.audio.setAiStemPlayback(false);
+            }
+            await setMode('instrumental');
+            return;
+          }
+          if (val === 'ai') {
+            const hasAny = (aiStatus.models || []).some((m) => m.downloaded);
+            if (!hasAny) {
+              ctx.ui.toast('请先在下方下载或导入一个端侧 AI 模型', 2600);
+              return;
+            }
+            if (state.mode === 'off') {
+              state.mode = 'instrumental';
+              persist();
+              await applyDsp();
+            }
+            if (ctx.audio && typeof ctx.audio.separateCurrentTrackAi === 'function') {
+              ctx.ui.toast(aiStatus.currentTrackHasAiStem ? '正在切换 AI 超清伴奏…' : '正在后台 AI 流式分离（实时伴奏保底）…');
+              const res = await ctx.audio.separateCurrentTrackAi(state.selectedModelId);
+              await syncAiStatus();
+              ctx.ui.refreshPanel();
+              if (res && res.ok) {
+                ctx.ui.toast('AI 超清伴奏已就绪并无缝切入');
+              } else {
+                ctx.ui.toast((res && res.error) || 'AI 分离未完成', 3000);
+              }
+            }
+            return;
+          }
+        }
         if (action === 'set_mode') {
           await setMode(String(payload?.value || 'off'));
+          return;
+        }
+        if (action === 'set_strength_preset') {
+          await setStrength(Number(payload?.pct || 100));
           return;
         }
         if (action === 'step_strength') {

@@ -60,7 +60,7 @@
       "protocol": "melune-ext/v1",
       "id": "melune-karaoke",
       "name": "伴唱消音",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "author": "MELUNE Official",
       "license": "MIT",
       "category": "audio",
@@ -71,7 +71,7 @@
       "tagline": "实时频域 STFT + 端侧 AI ONNX 双引擎纯伴奏 · 无电颤音",
       "description": "双引擎实时伴唱消音插件：默认启用 2048 点实时频域 STFT 自适应去人声（彻底消除固定减法的电颤音与低沉闷感，0 秒即开即用）；内置端侧 ONNX Runtime AI 超清分离引擎，支持按需下载 UVR_MDXNET_KARA (28.3 MB) / UVR-MDX-NET-Inst_Main (50.3 MB) 官方模型并本地缓存 300 MB，实现近似原版伴奏的纯净分离效果。",
       "entry": "index.js",
-      "sha256": "fb8349d34eb9dde2e9a95554332adba3e0b1f7d2e66b0b96000ab053ef592133",
+      "sha256": "0418bb538fdc5f35aee92ca5aa1b60bdd2554b02068430b3848d4e00e1b88dcd",
       "minAppVersion": "2.7.1-beta.3",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-karaoke",
       "permissions": [

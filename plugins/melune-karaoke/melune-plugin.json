@@ -1,0 +1,24 @@
+{
+  "protocol": "melune-ext/v1",
+  "id": "melune-karaoke",
+  "name": "伴唱消音",
+  "version": "1.0.0",
+  "author": "MELUNE Official",
+  "license": "MIT",
+  "category": "audio",
+  "icon": "microphone",
+  "featured": true,
+  "presentation": "sheet",
+  "entrySurface": "none",
+  "tagline": "分频段实时消人声伴唱 · 导唱留声 · 纯净低频贝斯保护",
+  "description": "基于原生 Android 4 阶 Linkwitz-Riley 分频与中侧信号（M/S）相消 DSP 的实时伴唱插件：保留低频贝斯与左右声道乐器，一键切换「原唱 / 导唱留声 / 纯伴奏」，支持消音强度步进、4 种人声频段预设及低频补偿；Bit-Perfect 独占透传下自动旁路，停用即归零恢复原唱。",
+  "entry": "index.js",
+  "sha256": "57824f92f30cacbbf1015837ec8718d292b670d0ff28ebe8ebf1d7f9329a715b",
+  "minAppVersion": "2.7.1-beta.1",
+  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-karaoke",
+  "permissions": [
+    "storage",
+    "ui.panel",
+    "audio.dsp"
+  ]
+}

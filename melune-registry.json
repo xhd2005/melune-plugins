@@ -11,7 +11,7 @@
       "protocol": "melune-ext/v1",
       "id": "melune-audio-match",
       "name": "听歌识曲",
-      "version": "1.0.0",
+      "version": "2.0.0",
       "author": "MELUNE Official",
       "license": "MIT",
       "category": "utility",
@@ -19,11 +19,11 @@
       "featured": true,
       "presentation": "sheet",
       "entrySurface": "none",
-      "tagline": "一键听歌识曲 · 支持后台通知栏与悬浮胶囊持续识别",
-      "description": "启用后在搜索栏右侧显示听歌识曲入口：支持前台实时声纹匹配、后台麦克风前台服务持续识曲（可切到短视频或其他软件）、可选悬浮胶囊与本地识别历史记录。",
+      "tagline": "常驻可控识曲悬浮球 · 刷短视频随时一键开始/暂停识曲",
+      "description": "启用后在搜索栏右侧提供听歌识曲入口，并支持开启酷狗概念版风格常驻悬浮球：待机零占麦吸附屏边，点击随时开始/暂停后台识曲，识别后悬浮窗内一键播放、收藏或继续识曲。",
       "entry": "index.js",
-      "sha256": "fee7784da3fa2751b62f9c9136c416cabad26f1e829ae8d031ce036baf37d581",
-      "minAppVersion": "2.7.2-beta.2",
+      "sha256": "3b61355b4381005f41bd316aa70d8718e9d85a560e38e42e2885f179928f3a5e",
+      "minAppVersion": "2.7.2-beta.4",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-audio-match",
       "permissions": [
         "storage",
@@ -81,33 +81,6 @@
         "landscape.stage"
       ],
       "downloadUrl": "https://raw.githubusercontent.com/xhd2005/melune-plugins/main/plugins/melune-folia/index.js"
-    },
-    {
-      "protocol": "melune-ext/v1",
-      "id": "melune-karaoke",
-      "name": "伴奏音效",
-      "version": "3.2.0",
-      "author": "MELUNE Official",
-      "license": "MIT",
-      "category": "audio",
-      "icon": "microphone",
-      "featured": true,
-      "presentation": "sheet",
-      "entrySurface": "none",
-      "tagline": "原声、纯伴奏、人声分离与云端歌曲音效",
-      "description": "在播放页底部提供独立「伴奏音效」快捷图标，一键切换原声、钢琴、人声、伴奏、骨笛、尤克里里、唢呐、DJ 等官方云端多轨歌曲音效。",
-      "entry": "index.js",
-      "sha256": "bb0a586e64634a323072eee91c31b07c5be8dcf817e011edafeeedbcf6d47a59",
-      "minAppVersion": "2.7.2-beta.2",
-      "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-karaoke",
-      "permissions": [
-        "storage",
-        "ui.panel",
-        "audio.dsp",
-        "kugou.api",
-        "player.control"
-      ],
-      "downloadUrl": "https://raw.githubusercontent.com/xhd2005/melune-plugins/main/plugins/melune-karaoke/index.js"
     },
     {
       "protocol": "melune-ext/v1",

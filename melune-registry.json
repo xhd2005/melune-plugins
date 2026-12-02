@@ -5,7 +5,7 @@
   "maintainer": "Hayden Xue (@xhd2005)",
   "description": "面向 MELUNE v2.5.0+（melune-ext/v1）的独立开源扩展仓库，全部插件均附带强制 SHA-256 校验。",
   "homepage": "https://github.com/xhd2005/melune-plugins",
-  "updatedAt": "2026-12-01",
+  "updatedAt": "2026-12-02",
   "plugins": [
     {
       "protocol": "melune-ext/v1",
@@ -60,7 +60,7 @@
       "protocol": "melune-ext/v1",
       "id": "melune-karaoke",
       "name": "伴奏音效",
-      "version": "3.0.0",
+      "version": "3.1.0",
       "author": "MELUNE Official",
       "license": "MIT",
       "category": "audio",
@@ -68,11 +68,11 @@
       "featured": true,
       "presentation": "sheet",
       "entrySurface": "none",
-      "tagline": "官方纯伴奏 + 魔法音轨歌曲音效 + 零发热本地消音兜底",
-      "description": "优先匹配酷狗官方 KTV 纯伴奏与魔法音轨（支持原声 / 伴奏 / 人声 / 钢琴 / 骨笛 / 尤克里里 / 唢呐 / DJ），原汁伴奏不发热；冷门与本地曲目自动回落零发热 3 频段 LR4 时间域消音。",
+      "tagline": "歌曲音效、纯伴奏、人声分离与本地消音",
+      "description": "在播放页底部提供独立「伴奏音效」快捷图标，一键切换原声、钢琴、人声、伴奏、骨笛、尤克里里、唢呐、DJ 等云端歌曲音效；未匹配云端伴奏时自动切换柔和本地消音。",
       "entry": "index.js",
-      "sha256": "571777e9bd469f4d6c4fac63002df93f2f7cbc208af4a5c84fb8340c798be921",
-      "minAppVersion": "2.7.1-beta.6",
+      "sha256": "43623ed61331df427768b9197c247539e0a322a6e07e74a91b6f26988f0ee7fe",
+      "minAppVersion": "2.7.2-beta.1",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-karaoke",
       "permissions": [
         "storage",

@@ -1,5 +1,5 @@
-// melune-karaoke v3.1.0 (melune-ext/v1)
-// Song Track Effects & Karaoke Accompany: Clean 3-column sheet UI + footer bar registration + accurate MKV track selection.
+// melune-karaoke v3.2.0 (melune-ext/v1)
+// Cloud Song Track Effects & Official Accompany (local vocal removal retired).
 
 module.exports = defineMelunePlugin({
   async setup(ctx) {
@@ -20,14 +20,9 @@ module.exports = defineMelunePlugin({
 
     let state = {
       effectId: 'off',
-      strength: 100,
-      lowCutHz: 110,
-      highCutHz: 7500,
-      bassBoostDb: 1.5,
     };
 
     let runtime = {
-      engine: 'local', // 'cloud' | 'local'
       sourceLabel: '原声',
       switching: false,
       activeMkvUrl: '',
@@ -37,23 +32,13 @@ module.exports = defineMelunePlugin({
     const effectUrlCache = new Map();
 
     const saved = await ctx.storage.get(STATE_KEY, null);
-    if (saved && typeof saved === 'object') {
-      if (saved.effectId && EFFECT_MAP[saved.effectId]) {
-        state.effectId = saved.effectId;
-      }
-      if (Number.isFinite(Number(saved.strength))) {
-        state.strength = Math.max(10, Math.min(100, Math.round(Number(saved.strength))));
-      }
-      if (Number.isFinite(Number(saved.bassBoostDb))) {
-        state.bassBoostDb = Math.max(0, Math.min(6, Number(saved.bassBoostDb)));
-      }
+    if (saved && typeof saved === 'object' && saved.effectId && EFFECT_MAP[saved.effectId]) {
+      state.effectId = saved.effectId === 'accompany' ? 'accompany' : 'off';
     }
 
     function persist() {
       void ctx.storage.set(STATE_KEY, {
         effectId: state.effectId === 'accompany' ? 'accompany' : 'off',
-        strength: state.strength,
-        bassBoostDb: state.bassBoostDb,
       });
     }
 
@@ -74,31 +59,16 @@ module.exports = defineMelunePlugin({
     function resolveEffectState() {
       const enabled = state.effectId !== 'off';
       const meta = EFFECT_MAP[state.effectId] || EFFECT_MAP.off;
-      const strengthRatio = !enabled ? 0 : Math.max(0.1, Math.min(1, state.strength / 100));
       return {
         enabled,
         mode: enabled ? 'instrumental' : 'off',
         modeLabel: enabled ? runtime.sourceLabel || meta.label : '原声',
         effectId: state.effectId,
         effectLabel: meta.label,
-        engine: runtime.engine,
+        engine: 'cloud',
         switching: runtime.switching,
-        strength: enabled ? strengthRatio : 0,
-        lowCutHz: state.lowCutHz,
-        highCutHz: state.highCutHz,
-        bassBoostDb: state.bassBoostDb,
+        strength: 0,
       };
-    }
-
-    async function setLocalDsp(enabled) {
-      if (!ctx.audio || typeof ctx.audio.setVocalRemoval !== 'function') return;
-      await ctx.audio.setVocalRemoval({
-        enabled: Boolean(enabled),
-        strength: Math.max(0.1, Math.min(1, state.strength / 100)),
-        lowCutHz: state.lowCutHz,
-        highCutHz: state.highCutHz,
-        bassBoostDb: state.bassBoostDb,
-      });
     }
 
     async function resolveCloudEffect(track, effectId) {
@@ -133,12 +103,10 @@ module.exports = defineMelunePlugin({
 
       if (normalized === 'off') {
         state.effectId = 'off';
-        runtime.engine = 'local';
         runtime.sourceLabel = '原声';
         runtime.switching = false;
         runtime.activeMkvUrl = '';
         persist();
-        await setLocalDsp(false);
         if (ctx.audio && typeof ctx.audio.restoreOriginalTrack === 'function') {
           await ctx.audio.restoreOriginalTrack();
         }
@@ -150,18 +118,10 @@ module.exports = defineMelunePlugin({
         ctx.player && typeof ctx.player.getCurrentTrack === 'function' ? ctx.player.getCurrentTrack() : null;
 
       if (!curTrack || !curTrack.hash) {
-        if (normalized === 'accompany') {
-          state.effectId = 'accompany';
-          runtime.engine = 'local';
-          runtime.sourceLabel = '本地消音';
-          runtime.switching = false;
-          persist();
-          await setLocalDsp(true);
-          if (!silent) ctx.ui.toast('当前为本地曲目，已开启本地消音');
-          ctx.ui.refreshPanel();
-          return;
-        }
-        if (!silent) ctx.ui.toast('请先播放在线歌曲后再切换歌曲音效');
+        if (!silent) ctx.ui.toast('仅在线歌曲支持云端伴奏与歌曲音效');
+        state.effectId = 'off';
+        runtime.sourceLabel = '原声';
+        runtime.switching = false;
         ctx.ui.refreshPanel();
         return;
       }
@@ -184,8 +144,6 @@ module.exports = defineMelunePlugin({
           const flipped = await ctx.audio.selectVariantAudioTrack(resolved.audioTrackIndex, normalized);
           if (seq !== applySeq) return;
           if (flipped) {
-            await setLocalDsp(false);
-            runtime.engine = 'cloud';
             runtime.sourceLabel = resolved.label || EFFECT_MAP[normalized].label;
             runtime.switching = false;
             persist();
@@ -203,8 +161,6 @@ module.exports = defineMelunePlugin({
           });
           if (seq !== applySeq) return;
           if (swapped && swapped.ok) {
-            await setLocalDsp(false);
-            runtime.engine = 'cloud';
             runtime.sourceLabel = resolved.label || EFFECT_MAP[normalized].label;
             runtime.activeMkvUrl = resolved.kind === 'magic_mkv' ? resolved.url : '';
             runtime.switching = false;
@@ -218,37 +174,18 @@ module.exports = defineMelunePlugin({
 
       runtime.switching = false;
       runtime.activeMkvUrl = '';
-      if (normalized === 'accompany') {
-        if (ctx.audio && typeof ctx.audio.restoreOriginalTrack === 'function') {
-          await ctx.audio.restoreOriginalTrack();
-        }
-        if (seq !== applySeq) return;
-        runtime.engine = 'local';
-        runtime.sourceLabel = '本地消音';
-        persist();
-        await setLocalDsp(true);
-        if (!silent) ctx.ui.toast('暂无云端伴奏资源，已切换本地消音');
-      } else {
-        state.effectId = EFFECT_MAP[prevEffect] ? prevEffect : 'off';
-        if (!silent) ctx.ui.toast(`当前歌曲暂不支持「${EFFECT_MAP[normalized].label}」`);
+      state.effectId = EFFECT_MAP[prevEffect] ? prevEffect : 'off';
+      if (state.effectId === 'off') {
+        runtime.sourceLabel = '原声';
+      }
+      if (!silent) {
+        ctx.ui.toast(`当前歌曲暂不支持「${EFFECT_MAP[normalized].label}」`);
       }
       ctx.ui.refreshPanel();
     }
 
     async function setMode(nextMode) {
       await applyEffect(nextMode === 'instrumental' || nextMode === 'guide' ? 'accompany' : 'off');
-    }
-
-    async function setStrength(nextRatioOrPct) {
-      const num = Number(nextRatioOrPct);
-      if (!Number.isFinite(num)) return;
-      const pct = num <= 1.05 ? Math.round(num * 100) : Math.round(num);
-      state.strength = Math.max(10, Math.min(100, pct));
-      persist();
-      if (state.effectId === 'accompany' && runtime.engine === 'local') {
-        await setLocalDsp(true);
-      }
-      ctx.ui.refreshPanel();
     }
 
     async function cycleMode() {
@@ -269,8 +206,6 @@ module.exports = defineMelunePlugin({
 
     if (state.effectId === 'accompany') {
       void applyEffect('accompany', { silent: true });
-    } else {
-      await setLocalDsp(false);
     }
 
     if (typeof ctx.registerAudioEffect === 'function') {
@@ -280,7 +215,6 @@ module.exports = defineMelunePlugin({
         getState: resolveEffectState,
         setMode,
         setEffect: (id) => applyEffect(id),
-        setStrength,
         cycleMode,
       });
     }
@@ -304,7 +238,7 @@ module.exports = defineMelunePlugin({
         const eff = resolveEffectState();
         if (!eff.enabled) return { text: '原声', tone: 'muted' };
         return {
-          text: eff.engine === 'cloud' ? eff.modeLabel : '本地消音',
+          text: eff.modeLabel,
           tone: 'accent',
         };
       },
@@ -314,64 +248,40 @@ module.exports = defineMelunePlugin({
         const shortcutVisible =
           typeof ctx.ui.getPlayerShortcutVisible === 'function' ? Boolean(ctx.ui.getPlayerShortcutVisible()) : true;
 
-        const sections = [
-          {
-            title: '歌曲音效',
-            blocks: [
-              {
-                type: 'tile-grid',
-                id: 'song_effect_grid',
-                columns: 3,
-                items: EFFECTS.map((fx) => ({
-                  id: fx.id,
-                  label: fx.label,
-                  active: state.effectId === fx.id,
-                  loading: eff.switching && state.effectId === fx.id,
-                  action: 'set_effect',
-                  payload: { effectId: fx.id },
-                })),
-              },
-            ],
-          },
-        ];
-
-        const extraBlocks = [];
-
-        if (eff.enabled && eff.engine === 'local' && state.effectId === 'accompany') {
-          extraBlocks.push({
-            type: 'notice',
-            tone: 'info',
-            text: '当前曲目正在使用本地消音处理。',
-          });
-          extraBlocks.push({
-            type: 'filter-chips',
-            title: '消音强度',
-            items: [40, 60, 80, 100].map((pct) => ({
-              id: `str_${pct}`,
-              label: `${pct}%`,
-              active: Math.abs(state.strength - pct) <= 5,
-              action: 'set_strength',
-              payload: { pct },
-            })),
-          });
-        }
-
-        extraBlocks.push({
-          type: 'toggle',
-          id: 'player_footer_shortcut',
-          label: '在播放页底部显示麦克风图标',
-          sub: '点击底部麦克风图标可直接打开此面板',
-          value: shortcutVisible,
-          action: 'toggle_player_shortcut',
-        });
-
-        sections.push({
-          blocks: extraBlocks,
-        });
-
         return {
           displayMode: 'sheet',
-          sections,
+          sections: [
+            {
+              title: '歌曲音效',
+              blocks: [
+                {
+                  type: 'tile-grid',
+                  id: 'song_effect_grid',
+                  columns: 3,
+                  items: EFFECTS.map((fx) => ({
+                    id: fx.id,
+                    label: fx.label,
+                    active: state.effectId === fx.id,
+                    loading: eff.switching && state.effectId === fx.id,
+                    action: 'set_effect',
+                    payload: { effectId: fx.id },
+                  })),
+                },
+              ],
+            },
+            {
+              blocks: [
+                {
+                  type: 'toggle',
+                  id: 'player_footer_shortcut',
+                  label: '在播放页底部显示麦克风图标',
+                  sub: '点击底部麦克风图标可直接打开此面板',
+                  value: shortcutVisible,
+                  action: 'toggle_player_shortcut',
+                },
+              ],
+            },
+          ],
         };
       },
 
@@ -380,12 +290,6 @@ module.exports = defineMelunePlugin({
           const targetId = String((payload && payload.effectId) || 'off');
           ctx.ui.haptic('selection');
           await applyEffect(targetId);
-          return;
-        }
-        if (action === 'set_strength') {
-          const pct = Number((payload && payload.pct) || 100);
-          ctx.ui.haptic('selection');
-          await setStrength(pct);
           return;
         }
         if (action === 'toggle_player_shortcut') {

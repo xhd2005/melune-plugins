@@ -1,0 +1,25 @@
+{
+  "protocol": "melune-ext/v1",
+  "id": "melune-audio-match",
+  "name": "听歌识曲",
+  "version": "1.0.0",
+  "author": "MELUNE Official",
+  "license": "MIT",
+  "category": "utility",
+  "icon": "wave-sine",
+  "featured": true,
+  "presentation": "sheet",
+  "entrySurface": "none",
+  "tagline": "一键听歌识曲 · 支持后台通知栏与悬浮胶囊持续识别",
+  "description": "启用后在搜索栏右侧显示听歌识曲入口：支持前台实时声纹匹配、后台麦克风前台服务持续识曲（可切到短视频或其他软件）、可选悬浮胶囊与本地识别历史记录。",
+  "entry": "index.js",
+  "sha256": "fee7784da3fa2751b62f9c9136c416cabad26f1e829ae8d031ce036baf37d581",
+  "minAppVersion": "2.7.2-beta.2",
+  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-audio-match",
+  "permissions": [
+    "storage",
+    "kugou.api",
+    "ui.panel",
+    "player.control"
+  ]
+}

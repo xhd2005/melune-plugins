@@ -1,4 +1,4 @@
-// melune-local-music v2.0.0 — Redesigned Local Audio Library & Smart Fingerprint Workbench (melune-ext/v1)
+// melune-local-music v2.4.0 — Local Audio Library with Embedded Cover Art & Smart Fingerprint Workbench (melune-ext/v1)
 // Features:
 // - Clean 3-tab MELUNE Liquid Glass UI: 曲库 (Songs / Artists Grid / Albums Grid / Folders) | 识曲 | 设置
 // - Single-track quick identify + Manual candidate search workbench with duration accuracy badges
@@ -89,7 +89,7 @@ function resolveDisplayMeta(track, enrichment, cleanFilenameEnabled) {
   const title = (enrichment && enrichment.title) || rawTitle;
   const artist = (enrichment && enrichment.artist) || rawArtist;
   const album = (enrichment && enrichment.album) || rawAlbum;
-  const coverUrl = (enrichment && enrichment.coverUrl) || '';
+  const coverUrl = (track && track.coverUrl) || (enrichment && enrichment.coverUrl) || '';
   const hasMatch = Boolean(enrichment && enrichment.hash);
   return { title, artist, album, coverUrl, hasMatch };
 }

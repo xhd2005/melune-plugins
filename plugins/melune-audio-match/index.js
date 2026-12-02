@@ -1,7 +1,7 @@
-// melune-audio-match v2.0.0 (melune-ext/v1)
+// melune-audio-match v2.0.1 (melune-ext/v1)
 // Official Song Recognition Plugin with KuGou-Concept-style persistent controllable floating orb,
 // Android Foreground Service background listening, native capture ticks, progressive fingerprint
-// matching, inline Play / Favorite / Retry orb controls, and local match history.
+// matching, inline Play / Favorite / Retry orb controls, 3-tier foreground return, and local match history.
 
 let activeCleanup = null;
 
@@ -456,7 +456,7 @@ module.exports = defineMelunePlugin({
                 ? errorText
                 : phase === 'empty'
                   ? '请靠近音源或提高音量后再试一次'
-                  : '开启常驻识曲悬浮球后，刷视频时随时点击即刻开始/暂停识曲';
+                  : '开启常驻识曲悬浮球后，单击即可开始/停止识曲，双击快速回应用，长按开关悬浮球';
 
         const sections = [
           {
@@ -516,7 +516,7 @@ module.exports = defineMelunePlugin({
               type: 'toggle',
               id: 'persistent_orb',
               label: '常驻识曲悬浮球（推荐）',
-              sub: '保留后台时吸附在屏幕边缘（待机不占麦克风），点击随时开始/暂停识曲，识别后直接播放或收藏，长按可隐藏',
+              sub: '保留后台时吸附在屏边（待机零占麦）：单击即刻识曲，双击回应用查看识曲页，长按弹出关闭确认，结果卡支持播放与收藏',
               value: prefs.persistentOrb,
               action: 'toggle_orb',
             },

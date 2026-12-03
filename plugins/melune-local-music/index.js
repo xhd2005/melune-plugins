@@ -206,6 +206,66 @@ function normalizeFolderArray(arr) {
   return out;
 }
 
+const JS_RECORDING_EXACT_SEGMENTS = new Set([
+  'record', 'recordings', 'soundrecorder', 'sound_recorder', 'soundrecord', 'recorder',
+  'audiorecord', 'audio_record', 'callrecord', 'call_record', 'callrec', 'call_rec',
+  'call_recordings', 'call recordings', 'standard recordings',
+  'voicerecorder', 'voice_recorder', 'voice_record', 'voicenotes', 'voice_notes',
+  'voicememo', 'voice_memo', 'myrecords', 'voice', 'memo',
+  'sounds', 'ringtones', 'notifications', 'alarms',
+  'micromsg', 'wechat', 'wxwork', 'dingtalk', 'tim', 'feishu',
+]);
+
+const JS_RECORDING_PATH_SUBSTRINGS = [
+  'recordings', 'soundrecorder', 'sound_recorder', 'soundrecord',
+  'audiorecord', 'audio_record', 'callrecord', 'call_record', 'callrec', 'call_rec',
+  'call_recordings', 'call recordings', 'standard recordings',
+  'voicerecorder', 'voice_recorder', 'voice_record',
+  'voicenotes', 'voice_notes', 'voicememo', 'voice_memo', 'myrecords',
+  'tencent/mobileqq', 'tencent/micromsg', 'miui/sound_recorder', 'coloros/record',
+  '录音', '通话', '语音备忘', '系统铃声', '提示音',
+];
+
+const JS_RECORDING_NAME_SUBSTRINGS = [
+  '录音', '通话录音', '语音备忘', 'call@', 'callrec', 'call_rec', 'callrecord', 'call_record',
+  'soundrecord', 'audiorecord', 'voice_note', 'voice_memo', 'voicenote', 'voicememo',
+];
+
+const JS_RECORDING_NAME_PREFIXES = [
+  'rec_', 'rec-', 'record_', 'record-', 'recording_', 'recording-', 'recording ',
+  'voice_', 'voice-', 'voice ', 'msg_', 'ptt_', 'aud-', 'call_', 'call-',
+];
+
+const JS_TIMESTAMP_RECORDING_RE = /^(\+?\d{5,15}[_\-\s]+)?(19|20)\d{2}[_\-\s]?\d{2}[_\-\s]?\d{2}[_\-\sT]?\d{4,6}(\s*\(\d+\))?$/;
+
+function isRecordingLikePathOrName(relPath, fileName, rawArtist) {
+  const pathLower = String(relPath || '').replace(/\\/g, '/').trim().toLowerCase();
+  const nameLower = String(fileName || '').trim().toLowerCase();
+  const baseName = nameLower.includes('.') ? nameLower.slice(0, nameLower.lastIndexOf('.')).trim() : nameLower;
+
+  if (nameLower) {
+    if (JS_RECORDING_NAME_SUBSTRINGS.some((kw) => nameLower.includes(kw))) return true;
+    if (JS_RECORDING_NAME_PREFIXES.some((pref) => nameLower.startsWith(pref))) return true;
+    const artistStr = String(rawArtist || '').trim().toLowerCase();
+    const artistUnknown = !artistStr || artistStr === '<unknown>' || artistStr === 'unknown' || artistStr === '未知歌手';
+    if (JS_TIMESTAMP_RECORDING_RE.test(baseName) && artistUnknown) return true;
+  }
+
+  if (pathLower && pathLower !== '根目录') {
+    const segs = pathLower.split('/').filter(Boolean);
+    if (segs.some((seg) => JS_RECORDING_EXACT_SEGMENTS.has(seg))) return true;
+    if (JS_RECORDING_PATH_SUBSTRINGS.some((kw) => pathLower.includes(kw))) return true;
+  }
+  return false;
+}
+
+function isRecordingLikeTrack(track) {
+  if (!track || typeof track !== 'object') return false;
+  const rel = track.relativePath || track.folder || '';
+  const name = track.fileName || track.title || '';
+  return isRecordingLikePathOrName(rel, name, track.artist);
+}
+
 module.exports = defineMelunePlugin({
   async setup(ctx) {
     let prefs = await ctx.storage.get(STORAGE_PREFS_KEY, {
@@ -277,13 +337,49 @@ module.exports = defineMelunePlugin({
     let enrichMatched = 0;
     let enrichSeq = 0;
 
+    function matchesFolderRule(relPath, folderName, rules, exactOnly) {
+      const normPath = normalizeFolderRule(relPath || '').toLowerCase();
+      const normDisp = normalizeFolderRule(folderName || '').toLowerCase();
+      for (const rawRule of rules || []) {
+        const rule = normalizeFolderRule(rawRule).toLowerCase();
+        if (!rule) continue;
+        if (normPath === rule || normDisp === rule) return true;
+        if (!exactOnly && (normPath.startsWith(`${rule}/`) || normDisp.startsWith(`${rule}/`))) return true;
+      }
+      return false;
+    }
+
+    function getEffectiveTracks() {
+      const excluded = normalizeFolderArray(prefs.excludedFolders);
+      const explicitCustom = prefs.folderFilterMode === 'custom'
+        ? normalizeFolderArray([
+            ...prefs.selectedFolders,
+            ...prefs.customFolders,
+            ...(prefs.safFolders || []).map((s) => s.path).filter(Boolean),
+          ])
+        : [];
+      return tracks.filter((t) => {
+        if (!t) return false;
+        const rel = t.relativePath || t.folder || '';
+        const disp = t.folder || rel;
+        if (excluded.length && matchesFolderRule(rel, disp, excluded, false)) return false;
+        if (prefs.excludeRecordings && isRecordingLikeTrack(t)) {
+          const explicitlyPicked = explicitCustom.length && matchesFolderRule(rel, disp, explicitCustom, true);
+          if (!explicitlyPicked) return false;
+        }
+        return true;
+      });
+    }
+
     function computeGroupCaches() {
+      const visibleTracks = getEffectiveTracks();
       const albumCovers = new Map();
       const artistCovers = new Map();
       const artistMap = new Map();
       const albumMap = new Map();
+      const folderMap = new Map();
 
-      for (const t of tracks) {
+      for (const t of visibleTracks) {
         const en = enrichMap[t.id];
         const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
         if (meta.coverUrl) {
@@ -315,11 +411,25 @@ module.exports = defineMelunePlugin({
         const alGrp = albumMap.get(compositeAlbumKey);
         alGrp.count += 1;
         if (!alGrp.coverUrl && meta.coverUrl) alGrp.coverUrl = meta.coverUrl;
+
+        const folderKey = String(t.folder || t.relativePath || '根目录').trim() || '根目录';
+        if (!folderMap.has(folderKey)) {
+          folderMap.set(folderKey, {
+            name: folderKey,
+            path: normalizeFolderRule(t.relativePath || folderKey),
+            count: 0,
+            coverUrl: '',
+          });
+        }
+        const fGrp = folderMap.get(folderKey);
+        fGrp.count += 1;
+        if (!fGrp.coverUrl && meta.coverUrl) fGrp.coverUrl = meta.coverUrl;
       }
 
       const artists = Array.from(artistMap.values()).sort((a, b) => b.count - a.count);
       const albums = Array.from(albumMap.values()).sort((a, b) => b.count - a.count);
-      return { albumCovers, artistCovers, artists, albums };
+      const visibleFolders = Array.from(folderMap.values()).sort((a, b) => b.count - a.count);
+      return { visibleTracks, albumCovers, artistCovers, artists, albums, visibleFolders };
     }
 
     function getSharedCoverForTrack(track, caches) {
@@ -330,7 +440,7 @@ module.exports = defineMelunePlugin({
 
     function getScopedLibraryTracks() {
       const kw = normalizeText(searchKeyword);
-      return tracks.filter((t) => {
+      return getEffectiveTracks().filter((t) => {
         const en = enrichMap[t.id];
         const meta = resolveDisplayMeta(t, en, prefs.cleanFilename);
         if (activeGroup) {
@@ -349,7 +459,7 @@ module.exports = defineMelunePlugin({
     }
 
     function getIdentifyTracks() {
-      return tracks.filter((t) => {
+      return getEffectiveTracks().filter((t) => {
         const en = enrichMap[t.id];
         const hasMatch = Boolean(en && en.hash);
         if (identifyFilter === 'pending') return !hasMatch;
@@ -526,8 +636,10 @@ module.exports = defineMelunePlugin({
           safTreeUris,
         });
         hasPermission = Boolean(res && res.granted);
-        tracks = Array.isArray(res && res.tracks) ? res.tracks : [];
+        const rawTracks = Array.isArray(res && res.tracks) ? res.tracks : [];
+        tracks = rawTracks;
         folders = Array.isArray(res && res.folders) ? res.folders : [];
+        const effectiveCount = getEffectiveTracks().length;
         visibleLimit = TRACK_LIST_PAGE_SIZE;
         lastScannedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
         await ctx.storage.set(STORAGE_LAST_SCAN_KEY, {
@@ -535,9 +647,9 @@ module.exports = defineMelunePlugin({
           folders,
           scannedAt: lastScannedAt,
         });
-        ctx.ui.haptic(tracks.length > 0 ? 'success' : 'light');
-        ctx.ui.toast(tracks.length ? `已发现 ${tracks.length} 首本机音乐` : '未发现符合条件的本地音频');
-        if (prefs.autoEnrichOnScan && tracks.some((t) => !enrichMap[t.id])) {
+        ctx.ui.haptic(effectiveCount > 0 ? 'success' : 'light');
+        ctx.ui.toast(effectiveCount ? `已发现 ${effectiveCount} 首本机音乐` : '未发现符合条件的本地音频');
+        if (prefs.autoEnrichOnScan && getEffectiveTracks().some((t) => !enrichMap[t.id])) {
           void enrichBatch(false);
         }
       } catch (err) {
@@ -549,7 +661,7 @@ module.exports = defineMelunePlugin({
     }
 
     async function enrichBatch(forceAll) {
-      const targetList = tracks.filter((t) => forceAll || !enrichMap[t.id]);
+      const targetList = getEffectiveTracks().filter((t) => forceAll || !enrichMap[t.id]);
       if (!targetList.length) {
         ctx.ui.toast('全部曲目已完成词图匹配');
         return;
@@ -627,16 +739,18 @@ module.exports = defineMelunePlugin({
       render() {
         const curTrack = ctx.player.getCurrentTrack();
         const curId = curTrack ? String(curTrack.id || '') : '';
+        const caches = computeGroupCaches();
+        const effectiveTracks = caches.visibleTracks;
         let identifiedCount = 0;
-        for (const t of tracks) {
+        for (const t of effectiveTracks) {
           const en = enrichMap[t.id];
           if (en && en.hash) {
             identifiedCount += 1;
           }
         }
-        const pendingCount = Math.max(0, tracks.length - identifiedCount);
+        const pendingCount = Math.max(0, effectiveTracks.length - identifiedCount);
 
-        if (!hasPermission && !tracks.length) {
+        if (!hasPermission && !effectiveTracks.length) {
           return {
             displayMode: 'page',
             subtitle: '本地离线无损直放 · 文件管理器选目录',
@@ -673,15 +787,13 @@ module.exports = defineMelunePlugin({
                 value: safeTab,
                 action: 'switchMainTab',
                 options: [
-                  { id: 'library', label: '本地音乐', badge: tracks.length ? String(tracks.length) : undefined },
+                  { id: 'library', label: '本地音乐', badge: effectiveTracks.length ? String(effectiveTracks.length) : undefined },
                   { id: 'settings', label: '目录与设置' },
                 ],
               },
             ],
           },
         ];
-
-        const caches = computeGroupCaches();
 
         if (safeTab === 'library') {
           const editingTrack = editingTrackId ? tracks.find((t) => t.id === editingTrackId) : null;
@@ -736,6 +848,9 @@ module.exports = defineMelunePlugin({
           } else if (activeGroup) {
             const scoped = getScopedLibraryTracks();
             const groupCover = scoped.length ? getSharedCoverForTrack(scoped[0], caches) : '';
+            const activeFolderPath = activeGroup.kind === 'folder'
+              ? normalizeFolderRule((scoped[0] && scoped[0].relativePath) || activeGroup.key)
+              : '';
             sections.push({
               blocks: [
                 {
@@ -747,6 +862,22 @@ module.exports = defineMelunePlugin({
                   primaryAction: { label: '播放全部', action: 'playFiltered', disabled: !scoped.length },
                   secondaryAction: { label: '返回全部类别', action: 'clearActiveGroup' },
                 },
+                ...(activeGroup.kind === 'folder' && activeFolderPath
+                  ? [
+                      {
+                        type: 'button-row',
+                        buttons: [
+                          {
+                            id: 'excludeCurrentFolder',
+                            label: `屏蔽目录「${activeGroup.title}」`,
+                            action: 'excludeFolderNow',
+                            payload: { path: activeFolderPath },
+                            variant: 'danger',
+                          },
+                        ],
+                      },
+                    ]
+                  : []),
               ],
             });
             sections.push({
@@ -781,10 +912,10 @@ module.exports = defineMelunePlugin({
                 {
                   type: 'compact-header',
                   title: '本地音乐',
-                  subtitle: tracks.length
-                    ? `${tracks.length} 首 · ${folders.length} 个目录${lastScannedAt ? ` · ${lastScannedAt}` : ''}`
+                  subtitle: caches.visibleTracks.length
+                    ? `${caches.visibleTracks.length} 首 · ${caches.visibleFolders.length} 个目录${lastScannedAt ? ` · ${lastScannedAt}` : ''}`
                     : '100% 离线直放设备本地音频',
-                  primaryAction: { label: '播放全部', action: 'playFiltered', disabled: !tracks.length },
+                  primaryAction: { label: '播放全部', action: 'playFiltered', disabled: !caches.visibleTracks.length },
                   secondaryAction: { label: scanning ? '扫描中…' : '扫描', action: 'scanNow', loading: scanning },
                 },
               ],
@@ -821,10 +952,10 @@ module.exports = defineMelunePlugin({
                 {
                   type: 'filter-chips',
                   items: [
-                    { id: 'cat-songs', label: '全部歌曲', count: tracks.length, active: libraryCategory === 'songs', action: 'setCategory', payload: { category: 'songs' } },
+                    { id: 'cat-songs', label: '全部歌曲', count: caches.visibleTracks.length, active: libraryCategory === 'songs', action: 'setCategory', payload: { category: 'songs' } },
                     { id: 'cat-artists', label: '按歌手', count: caches.artists.length, active: libraryCategory === 'artists', action: 'setCategory', payload: { category: 'artists' } },
                     { id: 'cat-albums', label: '按专辑', count: caches.albums.length, active: libraryCategory === 'albums', action: 'setCategory', payload: { category: 'albums' } },
-                    { id: 'cat-folders', label: '按文件夹', count: folders.length, active: libraryCategory === 'folders', action: 'setCategory', payload: { category: 'folders' } },
+                    { id: 'cat-folders', label: '按文件夹', count: caches.visibleFolders.length, active: libraryCategory === 'folders', action: 'setCategory', payload: { category: 'folders' } },
                   ],
                 },
                 {
@@ -948,7 +1079,7 @@ module.exports = defineMelunePlugin({
               });
             } else {
               const kw = normalizeText(searchKeyword);
-              const folderItems = folders.filter((f) => !kw || normalizeText(f.name).includes(kw));
+              const folderItems = caches.visibleFolders.filter((f) => !kw || normalizeText(`${f.name} ${f.path}`).includes(kw));
               sections.push({
                 blocks: [
                   {
@@ -957,13 +1088,13 @@ module.exports = defineMelunePlugin({
                     circle: false,
                     emptyText: '暂无音乐文件夹',
                     items: folderItems.map((f) => {
-                      const firstInFolder = tracks.find((t) => t.folder === f.name);
+                      const firstInFolder = caches.visibleTracks.find((t) => t.folder === f.name);
                       return {
                         id: f.name,
                         title: f.name,
                         subtitle: `${f.count} 首本地音频`,
                         badge: `${f.count} 首`,
-                        coverUrl: firstInFolder ? getSharedCoverForTrack(firstInFolder, caches) : '',
+                        coverUrl: f.coverUrl || (firstInFolder ? getSharedCoverForTrack(firstInFolder, caches) : ''),
                         placeholderColor: hashColor(f.name),
                         action: 'openGroup',
                         payload: { kind: 'folder', key: f.name, title: f.name },
@@ -1107,27 +1238,26 @@ module.exports = defineMelunePlugin({
                     },
                   ]
                 : []),
-              ...(prefs.folderFilterMode === 'smart'
+              {
+                type: 'toggle',
+                id: 'excludeRecordings',
+                label: '自动排除手机录音与通讯语音',
+                sub: '智能与自定义目录均生效：屏蔽 Record/Recordings、标准录音/新录音/通话录音、微信QQ语音及闹钟铃声',
+                value: prefs.excludeRecordings,
+                action: 'toggleExcludeRecordings',
+              },
+              ...(prefs.folderFilterMode === 'custom'
                 ? [
-                    {
-                      type: 'toggle',
-                      id: 'excludeRecordings',
-                      label: '自动排除手机录音与通讯语音',
-                      sub: '屏蔽 Recordings / SoundRecorder / 通话录音 / 微信QQ语音及闹钟铃声',
-                      value: prefs.excludeRecordings,
-                      action: 'toggleExcludeRecordings',
-                    },
-                  ]
-                : [
                     {
                       type: 'notice',
                       tone: selectedSet.size > 0 ? 'info' : 'warning',
                       text:
                         selectedSet.size > 0
-                          ? `当前仅扫描已选中的 ${selectedSet.size} 个目录（支持系统文件管理器 SAF 授权直读）。`
+                          ? `当前仅扫描已选中的 ${selectedSet.size} 个目录（已开启录音过滤时将自动跳过其下的 Recordings/录音 子目录）。`
                           : '点击上方「从文件管理器添加目录」或在下方「已发现本机目录」勾选目录。',
                     },
-                  ]),
+                  ]
+                : []),
             ],
           });
 
@@ -1346,6 +1476,24 @@ module.exports = defineMelunePlugin({
         if (action === 'toggleFilterShort') {
           await savePrefs({ filterShort: !prefs.filterShort });
           ctx.ui.toast(prefs.filterShort ? '已过滤 15 秒内短音频' : '已关闭短音频过滤');
+          if (hasPermission) await performScan(false);
+          return;
+        }
+        if (action === 'excludeFolderNow') {
+          const targetPath = normalizeFolderRule((payload && payload.path) || '');
+          if (!targetPath) return;
+          const lower = targetPath.toLowerCase();
+          const nextExcluded = normalizeFolderArray([...prefs.excludedFolders, targetPath]);
+          const nextSelected = prefs.selectedFolders.filter((p) => p.toLowerCase() !== lower);
+          const nextCustom = prefs.customFolders.filter((p) => p.toLowerCase() !== lower);
+          activeGroup = null;
+          await savePrefs({
+            excludedFolders: nextExcluded,
+            selectedFolders: nextSelected,
+            customFolders: nextCustom,
+          });
+          ctx.ui.toast(`已永久屏蔽目录：${targetPath}`);
+          if (hasPermission) await performScan(false);
           return;
         }
         if (action === 'toggleCleanFilename') {

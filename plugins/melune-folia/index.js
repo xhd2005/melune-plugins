@@ -58,9 +58,18 @@ function sanitizePrefs(raw) {
 
 module.exports = defineMelunePlugin({
   async setup(ctx) {
+    const isDesktop = Boolean(ctx.env && ctx.env.isDesktop);
     const legacyV2 = await ctx.storage.get(LEGACY_KEY_V2, null);
     const legacyV1 = legacyV2 || (await ctx.storage.get(LEGACY_KEY_V1, null));
-    let prefs = sanitizePrefs(await ctx.storage.get(STORAGE_KEY, legacyV1 || DEFAULT_PREFS));
+    let prefs = sanitizePrefs(
+      await ctx.storage.get(
+        STORAGE_KEY,
+        legacyV1 || { ...DEFAULT_PREFS, activeUiTab: isDesktop ? 'landscape' : 'portrait' },
+      ),
+    );
+    if (isDesktop && prefs.activeUiTab === 'portrait') {
+      prefs = { ...prefs, activeUiTab: 'landscape' };
+    }
 
     function registerCapabilities() {
       if (typeof ctx.clearLandscapeStages === 'function') {
@@ -142,24 +151,27 @@ module.exports = defineMelunePlugin({
               ? '3D 封面'
               : '沉浸台';
 
-        const sections = [
-          {
-            blocks: [
+        const effectiveTab = isDesktop ? 'landscape' : prefs.activeUiTab;
+        const sections = isDesktop
+          ? []
+          : [
               {
-                type: 'segmented',
-                id: 'folia-ui-tab',
-                value: prefs.activeUiTab,
-                action: 'switchUiTab',
-                options: [
-                  { id: 'portrait', label: '竖版视界' },
-                  { id: 'landscape', label: '横屏舞台' },
+                blocks: [
+                  {
+                    type: 'segmented',
+                    id: 'folia-ui-tab',
+                    value: prefs.activeUiTab,
+                    action: 'switchUiTab',
+                    options: [
+                      { id: 'portrait', label: '竖版视界' },
+                      { id: 'landscape', label: '横屏舞台' },
+                    ],
+                  },
                 ],
               },
-            ],
-          },
-        ];
+            ];
 
-        if (prefs.activeUiTab === 'portrait') {
+        if (effectiveTab === 'portrait') {
           sections.push(
             {
               blocks: [

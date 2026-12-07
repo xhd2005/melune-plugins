@@ -5,13 +5,17 @@
   "maintainer": "Hayden Xue (@xhd2005)",
   "description": "面向 MELUNE v2.5.0+（melune-ext/v1）的独立开源扩展仓库，全部插件均附带强制 SHA-256 校验。",
   "homepage": "https://github.com/xhd2005/melune-plugins",
-  "updatedAt": "2026-12-03",
+  "updatedAt": "2026-12-05",
   "plugins": [
     {
       "protocol": "melune-ext/v1",
       "id": "melune-audio-match",
       "name": "听歌识曲",
       "version": "2.0.1",
+      "platforms": [
+        "android",
+        "desktop"
+      ],
       "author": "MELUNE Official",
       "license": "MIT",
       "category": "utility",
@@ -22,7 +26,7 @@
       "tagline": "常驻可控识曲悬浮球 · 单击即识 / 双击回应用 / 长按防误关",
       "description": "启用后在搜索栏右侧提供听歌识曲入口，并支持开启常驻可控悬浮球：待机零占麦吸附屏边，单击随时开始/停止识曲，双击或点返回直达应用识曲页，长按弹出轻确认气泡防误关，识别后一键播放或收藏。",
       "entry": "index.js",
-      "sha256": "bc45b5380cd43ff71807ebd67040cf33d1a37fbc7e7b1d513682fa15990c2082",
+      "sha256": "1b7c9a4aa7f4f0254666d78b74bf734698eb3523c9b96bdb7ee38cd9de3c22f1",
       "minAppVersion": "2.7.2-beta.4",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-audio-match",
       "permissions": [
@@ -63,6 +67,10 @@
       "id": "melune-folia",
       "name": "封面视界",
       "version": "3.1.0",
+      "platforms": [
+        "android",
+        "desktop"
+      ],
       "author": "Hayden Xue (@xhd2005)",
       "license": "MIT",
       "category": "utility",
@@ -72,7 +80,7 @@
       "tagline": "完整视觉舞台包：竖版封面视界 + 横屏沉浸台 / 2×2 矩阵 / 3D 封面墙",
       "description": "全面承接竖版「封面视界」（Apple Watch 蜂窝歌手簇 + 290ms 弹簧切换）与横屏三大舞台引擎（沉浸工作台、2×2 封面矩阵、零闪烁 3D 封面墙）；停用即回归纯净竖屏播放器。",
       "entry": "index.js",
-      "sha256": "7a17fdfe5b28eed2eaf00298bb46442264bf6762e47a566c7f4f74c0c87406f8",
+      "sha256": "32310b241578b0139c1814e916ced600526c2c3503417b0b70c326e64ced4509",
       "minAppVersion": "2.7.0-beta.3",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-folia",
       "permissions": [
@@ -87,6 +95,10 @@
       "id": "melune-local-music",
       "name": "本地音乐",
       "version": "2.5.0",
+      "platforms": [
+        "android",
+        "desktop"
+      ],
       "author": "Hayden Xue (@xhd2005)",
       "license": "MIT",
       "category": "utility",
@@ -97,7 +109,7 @@
       "tagline": "本机离线无损播放 · 自动读取内嵌专辑封面 · 文件管理器选目录",
       "description": "支持调起 Android 系统文件管理器（SAF）直接选取本机音乐目录，与 MediaStore 混合去重扫描无损音频；原生提取并缓存 FLAC/MP3/M4A 内嵌专辑封面，自动避开录音，按需静默补全歌词与缺失封面。",
       "entry": "index.js",
-      "sha256": "21dd97eb10fb14187a6d7d70f4ae587c059512cd5ae222b254a33919a7128e8e",
+      "sha256": "a72ce28acbecd63d57cccb0ecd4e690b71ad29baf2b1b4a8daa6950273367a45",
       "minAppVersion": "2.7.2-beta.2",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-local-music",
       "permissions": [
@@ -194,6 +206,10 @@
       "id": "melune-song-download",
       "name": "歌曲下载",
       "version": "1.1.0",
+      "platforms": [
+        "android",
+        "desktop"
+      ],
       "author": "Hayden Xue (@xhd2005)",
       "license": "MIT",
       "category": "utility",
@@ -204,7 +220,7 @@
       "tagline": "原声音质流式下载 · ID3v2/FLAC 封面歌词内嵌 · 双语 .lrc 与解灰联动",
       "description": "移植自 EchoMusic 歌曲下载器核心能力：支持单曲、正在播放及歌单勾选多选下载（1–4 并发 FIFO 调度与随时暂停/恢复），原生端流式写入 MP3 (ID3v2.3) 与 FLAC 专辑封面及歌词标签、自动导出双语 .lrc 歌词、联动音源解灰，默认保存至公开目录 Music/MELUNE 并支持系统文件管理器（SAF）自选目录。",
       "entry": "index.js",
-      "sha256": "b292a3833f233850e82b5bde83f5fe4447ea3292208acca9bcf255659fc2182d",
+      "sha256": "b6a2716967748b2332bc41ba7828ca6ddf7699498a8392e03e927390bedacae8",
       "minAppVersion": "2.7.0-beta.4",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-song-download",
       "permissions": [

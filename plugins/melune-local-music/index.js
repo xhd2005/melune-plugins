@@ -750,24 +750,29 @@ module.exports = defineMelunePlugin({
         }
         const pendingCount = Math.max(0, effectiveTracks.length - identifiedCount);
 
+        const isDesktop = Boolean(ctx.env && ctx.env.isDesktop);
         if (!hasPermission && !effectiveTracks.length) {
           return {
             displayMode: 'page',
-            subtitle: '本地离线无损直放 · 文件管理器选目录',
+            subtitle: isDesktop
+              ? '本机文件夹直扫 · 原生无损解码 · 自动读取内嵌专辑封面'
+              : '本地离线无损直放 · 文件管理器选目录',
             sections: [
               {
                 blocks: [
                   {
                     type: 'compact-header',
                     title: '本地音乐',
-                    subtitle: '支持系统只读音频扫描或直接从文件管理器挑选目录。',
+                    subtitle: isDesktop
+                      ? '直接扫描本机 Music 音乐目录或自选电脑文件夹，纯 Rust 引擎原生无损播放。'
+                      : '支持系统只读音频扫描或直接从文件管理器挑选目录。',
                     primaryAction: {
-                      label: scanning ? '扫描中…' : '授权读取音频',
+                      label: scanning ? '扫描中…' : isDesktop ? '扫描本机音乐目录' : '授权读取音频',
                       action: 'scanNow',
                       loading: scanning,
                     },
                     secondaryAction: {
-                      label: '选目录',
+                      label: isDesktop ? '添加文件夹' : '选目录',
                       action: 'pickSafFolder',
                     },
                   },
@@ -1216,7 +1221,7 @@ module.exports = defineMelunePlugin({
                 buttons: [
                   {
                     id: 'pickSafFolder',
-                    label: '从文件管理器添加目录',
+                    label: isDesktop ? '选择电脑音乐文件夹' : '从文件管理器添加目录',
                     action: 'pickSafFolder',
                     variant: 'primary',
                   },
@@ -1227,6 +1232,16 @@ module.exports = defineMelunePlugin({
                     variant: 'secondary',
                     disabled: scanning,
                   },
+                  ...(isDesktop && typeof ctx.media.openFolder === 'function'
+                    ? [
+                        {
+                          id: 'openLocalFolder',
+                          label: '在资源管理器打开',
+                          action: 'openLocalFolder',
+                          variant: 'secondary',
+                        },
+                      ]
+                    : []),
                 ],
               },
               ...(selectedBadgeItems.length > 0
@@ -1549,6 +1564,13 @@ module.exports = defineMelunePlugin({
             await savePrefs({ excludedFolders: nextExcluded });
           }
           if (hasPermission) await performScan(false);
+          return;
+        }
+        if (action === 'openLocalFolder') {
+          if (typeof ctx.media.openFolder === 'function') {
+            const target = (prefs.safFolders && prefs.safFolders[0] && prefs.safFolders[0].path) || undefined;
+            await ctx.media.openFolder(target);
+          }
           return;
         }
         if (action === 'pickSafFolder') {

@@ -521,7 +521,17 @@ module.exports = defineMelunePlugin({
                   type: 'kv-grid',
                   items: [
                     { label: '当前保存目录', value: prefs.saveDirLabel || 'Music/MELUNE' },
-                    { label: '存储授权', value: prefs.safTreeUri ? 'SAF 自选读写目录' : '系统公开 Music/MELUNE' },
+                    {
+                      label: '存储方式',
+                      value:
+                        ctx.env && ctx.env.isDesktop
+                          ? prefs.safTreeUri
+                            ? '电脑自选文件夹'
+                            : '系统默认 Music/MELUNE'
+                          : prefs.safTreeUri
+                            ? 'SAF 自选读写目录'
+                            : '系统公开 Music/MELUNE',
+                    },
                   ],
                 },
                 {
@@ -529,10 +539,20 @@ module.exports = defineMelunePlugin({
                   buttons: [
                     {
                       id: 'pickDownloadDir',
-                      label: '文件管理器选目录',
+                      label: ctx.env && ctx.env.isDesktop ? '更改保存文件夹' : '文件管理器选目录',
                       action: 'pickDownloadDir',
                       variant: 'primary',
                     },
+                    ...(ctx.env && ctx.env.isDesktop && typeof ctx.media.openFolder === 'function'
+                      ? [
+                          {
+                            id: 'openDownloadDir',
+                            label: '打开下载文件夹',
+                            action: 'openDownloadDir',
+                            variant: 'secondary',
+                          },
+                        ]
+                      : []),
                     ...(prefs.safTreeUri
                       ? [
                           {
@@ -813,6 +833,12 @@ module.exports = defineMelunePlugin({
           await savePrefs({ safTreeUri: picked.treeUri, saveDirLabel: label });
           ctx.ui.haptic('success');
           ctx.ui.toast(`下载目录已切换为：${label}`);
+          return;
+        }
+        if (action === 'openDownloadDir') {
+          if (typeof ctx.media.openFolder === 'function') {
+            await ctx.media.openFolder(prefs.safTreeUri || undefined);
+          }
           return;
         }
         if (action === 'resetDefaultDir') {

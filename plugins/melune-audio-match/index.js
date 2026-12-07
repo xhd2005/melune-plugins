@@ -430,6 +430,7 @@ module.exports = defineMelunePlugin({
       },
 
       render() {
+        const isDesktop = Boolean(ctx.env && ctx.env.isDesktop);
         const isActive = phase === 'listening' || phase === 'probing';
         const secText = `${Math.max(0, elapsedMs / 1000).toFixed(1)}s`;
         const heroTitle =
@@ -447,16 +448,20 @@ module.exports = defineMelunePlugin({
 
         const heroSub =
           phase === 'listening'
-            ? prefs.backgroundMode || prefs.persistentOrb
-              ? `后台识曲已就绪（${secText}），切到短视频或其他软件也能持续识别`
-              : `请将手机靠近音源（${secText}）`
+            ? isDesktop
+              ? `正在通过电脑麦克风采集声音（${secText}）`
+              : prefs.backgroundMode || prefs.persistentOrb
+                ? `后台识曲已就绪（${secText}），切到短视频或其他软件也能持续识别`
+                : `请将手机靠近音源（${secText}）`
             : phase === 'probing'
               ? `已采集 ${secText} 音频，正在检索曲库…`
               : phase === 'error'
                 ? errorText
                 : phase === 'empty'
                   ? '请靠近音源或提高音量后再试一次'
-                  : '开启常驻识曲悬浮球后，单击即可开始/停止识曲，双击快速回应用，长按开关悬浮球';
+                  : isDesktop
+                    ? '通过电脑麦克风一键采集环境声纹并精准匹配曲库（系统内录回采将在后续版本支持）'
+                    : '开启常驻识曲悬浮球后，单击即可开始/停止识曲，双击快速回应用，长按开关悬浮球';
 
         const sections = [
           {
@@ -465,7 +470,13 @@ module.exports = defineMelunePlugin({
                 type: 'hero-banner',
                 title: heroTitle,
                 subtitle: heroSub,
-                badge: prefs.persistentOrb ? '常驻悬浮球已开启' : prefs.backgroundMode ? '支持后台识曲' : '前台识曲',
+                badge: isDesktop
+                  ? '桌面麦克风识曲'
+                  : prefs.persistentOrb
+                    ? '常驻悬浮球已开启'
+                    : prefs.backgroundMode
+                      ? '支持后台识曲'
+                      : '前台识曲',
                 tone: isActive ? 'accent' : phase === 'matched' ? 'emerald' : 'indigo',
                 primaryAction: isActive
                   ? { label: '停止识曲', action: 'stop_match', allowWhileBusy: true }
@@ -509,27 +520,29 @@ module.exports = defineMelunePlugin({
           });
         }
 
-        sections.push({
-          title: '悬浮球与后台识曲',
-          blocks: [
-            {
-              type: 'toggle',
-              id: 'persistent_orb',
-              label: '常驻识曲悬浮球（推荐）',
-              sub: '保留后台时吸附在屏边（待机零占麦）：单击即刻识曲，双击回应用查看识曲页，长按弹出关闭确认，结果卡支持播放与收藏',
-              value: prefs.persistentOrb,
-              action: 'toggle_orb',
-            },
-            {
-              type: 'toggle',
-              id: 'bg_match_mode',
-              label: '后台持续识曲（通知栏保活）',
-              sub: '识曲期间切到抖音、B 站、小红书等软件也能持续采音并推送结果通知',
-              value: prefs.backgroundMode,
-              action: 'toggle_background',
-            },
-          ],
-        });
+        if (!isDesktop) {
+          sections.push({
+            title: '悬浮球与后台识曲',
+            blocks: [
+              {
+                type: 'toggle',
+                id: 'persistent_orb',
+                label: '常驻识曲悬浮球（推荐）',
+                sub: '保留后台时吸附在屏边（待机零占麦）：单击即刻识曲，双击回应用查看识曲页，长按弹出关闭确认，结果卡支持播放与收藏',
+                value: prefs.persistentOrb,
+                action: 'toggle_orb',
+              },
+              {
+                type: 'toggle',
+                id: 'bg_match_mode',
+                label: '后台持续识曲（通知栏保活）',
+                sub: '识曲期间切到抖音、B 站、小红书等软件也能持续采音并推送结果通知',
+                value: prefs.backgroundMode,
+                action: 'toggle_background',
+              },
+            ],
+          });
+        }
 
         if (history.length > 0) {
           sections.push({

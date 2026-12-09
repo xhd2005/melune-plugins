@@ -70,8 +70,8 @@ module.exports = defineMelunePlugin({
                 subtitle: isDesktop
                   ? `局域网主机 ${st.hostIp}:${st.port} · 配对码 ${st.pin || '------'}`
                   : st.activeRemoteName
-                    ? `已连接「${st.activeRemoteName}」· 随时接力与遥控`
-                    : '同 Wi-Fi 扫码秒连电脑，开启队列接力与档案同步',
+                    ? `已连接「${st.activeRemoteName}」· 精准接力与电脑无损 NAS 曲库`
+                    : '同 Wi-Fi 扫码秒连电脑，支持毫秒接力与无损 NAS 曲库直连',
                 badge: st.connectedCount > 0 || st.activeRemoteName ? '在线互联' : '已启用',
                 tone: 'indigo',
                 primaryAction: {
@@ -147,8 +147,8 @@ module.exports = defineMelunePlugin({
         ];
 
         return {
-          displayMode: 'page',
-          subtitle: '零后端局域网接力 · 跨网 WebDAV 双向同步',
+          displayMode: isDesktop ? 'page' : 'sheet',
+          subtitle: '零后端局域网精准接力 · PC 无损音乐 NAS · WebDAV 云同步',
           sections,
         };
       },

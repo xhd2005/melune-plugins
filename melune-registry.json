@@ -41,7 +41,7 @@
       "protocol": "melune-ext/v1",
       "id": "melune-connect",
       "name": "弥音接力",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "platforms": [
         "android",
         "desktop"
@@ -51,13 +51,13 @@
       "category": "utility",
       "icon": "devices",
       "featured": true,
-      "presentation": "page",
+      "presentation": "sheet",
       "entrySurface": "none",
-      "tagline": "同 Wi-Fi 扫码秒连 · 毫秒播放接力 · WebDAV 双端全量档案同步",
-      "description": "官方跨平台互联扩展：支持手机与电脑同 Wi-Fi 扫码或同账号免密互认、播放队列与精确进度双向接力、无线遥控电脑播放与音量，以及通过自有 WebDAV 双向无损合并 Replay 听歌档案、最近播放、歌词偏移与 EQ 偏好。停用或卸载即刻休眠所有网络监听与端口。",
+      "tagline": "PC 家庭无损音乐 NAS · 毫秒精准接力 · 手机底部抽屉直连",
+      "description": "官方跨平台互联扩展：支持手机与电脑同 Wi-Fi 扫码或同账号免密互认、手机免下载无损直连串流电脑本地 FLAC / Hi-Res / DSD 曲库（HTTP Range 秒拖）、毫秒精准双向队列接力与无线遥控，以及通过自有 WebDAV 双向合并听歌档案与偏好。停用或卸载即刻休眠所有网络监听与端口。",
       "entry": "index.js",
-      "sha256": "f4df489d3fac09bbda3cc39387977adbdc8e6b50fa1082bd7aaa4bc96233467b",
-      "minAppVersion": "2.8.0",
+      "sha256": "5e5e515e5955f3907eaf74a5a39e432b6cd768911946be435802ced57b16b70b",
+      "minAppVersion": "2.8.0-beta.1",
       "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-connect",
       "permissions": [
         "storage",

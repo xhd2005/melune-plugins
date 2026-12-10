@@ -5,7 +5,7 @@
 [![Desktop Registry](https://img.shields.io/badge/PC%20Desktop-melune--desktop--registry.json-3456be)](melune-desktop-registry.json)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-本仓库是面向 **[弥音 · MELUNE（Android & Windows PC 桌面端）](https://github.com/xhd2005/puretone)** 的官方社区精选扩展仓库。主程序核心保持纯净合规，所有扩展均支持**独立热更新（不随软件发版而受限）**、强制 **SHA-256 校验** 与隔离沙箱运行。
+本仓库是面向 **[弥音 · MELUNE（Android & Windows PC 桌面端）](https://github.com/HaydenXue/puretone)** 的官方社区精选扩展仓库。主程序核心保持纯净合规，所有扩展均支持**独立热更新（不随软件发版而受限）**、强制 **SHA-256 校验** 与隔离沙箱运行。
 
 > **双端同仓零冲突分流**：
 > - **Android 手机 / 平板端** 自动拉取 [`melune-registry.json`](melune-registry.json)（收录全部 9 款扩展）。
@@ -45,7 +45,7 @@ npx wrangler deploy
 
 ## 📖 开发你自己的 `melune-ext/v1` 扩展
 
-完整开发规范与安全红线详见主仓库 👉 **[`docs/PLUGIN_SPEC.md`](https://github.com/xhd2005/puretone/blob/main/docs/PLUGIN_SPEC.md)**。
+完整开发规范与安全红线详见主仓库 👉 **[`docs/PLUGIN_SPEC.md`](https://github.com/HaydenXue/puretone/blob/main/docs/PLUGIN_SPEC.md)**。
 
 修改插件后请运行以下命令生成 LF 规范下的 SHA-256 并通过校验：
 

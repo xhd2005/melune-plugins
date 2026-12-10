@@ -7,7 +7,7 @@
     "android",
     "desktop"
   ],
-  "author": "Hayden Xue (@xhd2005)",
+  "author": "Hayden Xue (@HaydenXue)",
   "license": "MIT",
   "category": "utility",
   "icon": "music",
@@ -19,7 +19,7 @@
   "entry": "index.js",
   "sha256": "a72ce28acbecd63d57cccb0ecd4e690b71ad29baf2b1b4a8daa6950273367a45",
   "minAppVersion": "2.7.2-beta.2",
-  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-local-music",
+  "homepage": "https://github.com/HaydenXue/melune-plugins/tree/main/plugins/melune-local-music",
   "permissions": [
     "storage",
     "kugou.api",

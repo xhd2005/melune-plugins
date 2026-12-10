@@ -9,7 +9,7 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const PLUGINS_DIR = path.join(ROOT, 'plugins');
 const REGISTRY_PATH = path.join(ROOT, 'melune-registry.json');
-const RAW_BASE = 'https://raw.githubusercontent.com/xhd2005/melune-plugins/main';
+const RAW_BASE = 'https://raw.githubusercontent.com/HaydenXue/melune-plugins/main';
 const checkOnly = process.argv.includes('--check');
 
 function sha256Utf8(content) {
@@ -59,11 +59,11 @@ for (const dir of dirs) {
 
 const registry = {
   protocol: 'melune-registry/v1',
-  id: 'xhd2005-melune-plugins',
+  id: 'haydenxue-melune-plugins',
   name: '弥音 · MELUNE 官方社区扩展源',
-  maintainer: 'Hayden Xue (@xhd2005)',
+  maintainer: 'Hayden Xue (@HaydenXue)',
   description: '面向 MELUNE v2.5.0+（melune-ext/v1）的独立开源扩展仓库，全部插件均附带强制 SHA-256 校验。',
-  homepage: 'https://github.com/xhd2005/melune-plugins',
+  homepage: 'https://github.com/HaydenXue/melune-plugins',
   updatedAt: new Date().toISOString().slice(0, 10),
   plugins,
 };

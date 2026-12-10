@@ -23,8 +23,8 @@ jobs:
       - name: Purge jsDelivr CDN cache for instant independent plugin OTA updates
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
-          curl -fsSL "https://purge.jsdelivr.net/gh/xhd2005/melune-plugins@main/melune-registry.json" || true
+          curl -fsSL "https://purge.jsdelivr.net/gh/HaydenXue/melune-plugins@main/melune-registry.json" || true
           for dir in plugins/*; do
             id=$(basename "$dir")
-            curl -fsSL "https://purge.jsdelivr.net/gh/xhd2005/melune-plugins@main/plugins/${id}/index.js" || true
+            curl -fsSL "https://purge.jsdelivr.net/gh/HaydenXue/melune-plugins@main/plugins/${id}/index.js" || true
           done

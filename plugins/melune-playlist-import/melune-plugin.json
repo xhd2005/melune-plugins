@@ -3,7 +3,7 @@
   "id": "melune-playlist-import",
   "name": "歌单导入",
   "version": "2.0.1",
-  "author": "Hayden Xue (@xhd2005)",
+  "author": "Hayden Xue (@HaydenXue)",
   "license": "MIT",
   "category": "utility",
   "icon": "playlist-add",
@@ -14,7 +14,7 @@
   "entry": "index.js",
   "sha256": "b902935220ed1aabe6257f46114a450adfc9e97b5af0520f8b11eee7879aeeb9",
   "minAppVersion": "2.6.2",
-  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-playlist-import",
+  "homepage": "https://github.com/HaydenXue/melune-plugins/tree/main/plugins/melune-playlist-import",
   "permissions": [
     "storage",
     "network",

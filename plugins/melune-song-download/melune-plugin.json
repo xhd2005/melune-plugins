@@ -7,7 +7,7 @@
     "android",
     "desktop"
   ],
-  "author": "Hayden Xue (@xhd2005)",
+  "author": "Hayden Xue (@HaydenXue)",
   "license": "MIT",
   "category": "utility",
   "icon": "download",
@@ -19,7 +19,7 @@
   "entry": "index.js",
   "sha256": "b6a2716967748b2332bc41ba7828ca6ddf7699498a8392e03e927390bedacae8",
   "minAppVersion": "2.7.0-beta.4",
-  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-song-download",
+  "homepage": "https://github.com/HaydenXue/melune-plugins/tree/main/plugins/melune-song-download",
   "permissions": [
     "storage",
     "kugou.api",

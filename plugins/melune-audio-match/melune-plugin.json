@@ -19,7 +19,7 @@
   "entry": "index.js",
   "sha256": "1b7c9a4aa7f4f0254666d78b74bf734698eb3523c9b96bdb7ee38cd9de3c22f1",
   "minAppVersion": "2.7.2-beta.4",
-  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-audio-match",
+  "homepage": "https://github.com/HaydenXue/melune-plugins/tree/main/plugins/melune-audio-match",
   "permissions": [
     "storage",
     "kugou.api",

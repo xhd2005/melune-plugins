@@ -3,7 +3,7 @@
   "id": "melune-lyric-cleaner",
   "name": "歌词净化",
   "version": "1.2.0",
-  "author": "Hayden Xue (@xhd2005)",
+  "author": "Hayden Xue (@HaydenXue)",
   "license": "MIT",
   "category": "lyrics",
   "icon": "wand",
@@ -13,7 +13,7 @@
   "entry": "index.js",
   "sha256": "fcb6fb22f9e0fa92385a91a8994bbf5915dd4567e7bb03c868d5eb099d6f8f7e",
   "minAppVersion": "2.5.0",
-  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-lyric-cleaner",
+  "homepage": "https://github.com/HaydenXue/melune-plugins/tree/main/plugins/melune-lyric-cleaner",
   "permissions": [
     "storage",
     "lyric.filter",

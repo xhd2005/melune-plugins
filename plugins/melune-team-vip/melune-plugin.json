@@ -3,7 +3,7 @@
   "id": "melune-team-vip",
   "name": "自动组队",
   "version": "1.2.0",
-  "author": "Hayden Xue (@xhd2005) · adapted from oneday5799/auto-team-vip (MIT)",
+  "author": "Hayden Xue (@HaydenXue) · adapted from oneday5799/auto-team-vip (MIT)",
   "license": "MIT",
   "category": "account",
   "icon": "users-group",
@@ -13,7 +13,7 @@
   "entry": "index.js",
   "sha256": "c4a53eca7d8edab1a81480f79f43c323ed5703a86269e8e665897b29e5ddd2c9",
   "minAppVersion": "2.5.0",
-  "homepage": "https://github.com/xhd2005/melune-plugins/tree/main/plugins/melune-team-vip",
+  "homepage": "https://github.com/HaydenXue/melune-plugins/tree/main/plugins/melune-team-vip",
   "permissions": [
     "kugou.api",
     "kugou.auth",
